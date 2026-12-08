@@ -240,7 +240,7 @@ namespace Coflnet.Sky.Crafts.Services
             var candidates = EnumerateRecipeCandidates(item).ToList();
             var sellPriceTask = GetPriceFor(item.internalname, 1);
             var market = new MarketSource(this, bazaarItems);
-            var recipeSource = new RecipeSource(this, lookup);
+            var recipeSource = new RecipeSource(this, lookup, item.internalname);
             var options = new RealisticCraft.Options();
             var coinsPerBitTask = GetCoinsPerBitAsync(bazaarItems);
             var coinsPerCopperTask = GetCoinsPerCopperAsync();
@@ -250,6 +250,7 @@ namespace Coflnet.Sky.Crafts.Services
             var result = new ProfitableCraft();
             result.ItemId = item.internalname;
             result.ItemName = item.displayname;
+            result.Source = item.Source;
 
             if (candidates.Count == 0)
             {
@@ -304,7 +305,7 @@ namespace Coflnet.Sky.Crafts.Services
             Dictionary<string, ItemData> lookup, HashSet<string> bazaarItems, bool forceCraft)
         {
             var market = new MarketSource(this, bazaarItems);
-            var recipes = new RecipeSource(this, lookup);
+            var recipes = new RecipeSource(this, lookup, itemTag);
             var options = new RealisticCraft.Options { BuildPlan = true };
             var coinsPerBitTask = GetCoinsPerBitAsync(bazaarItems);
             var coinsPerCopperTask = GetCoinsPerCopperAsync();
@@ -734,20 +735,25 @@ namespace Coflnet.Sky.Crafts.Services
         }
 
         /// <summary>Recipe adapter exposing the craftable item lookup to the realistic calculator.</summary>
-        private class RecipeSource : IRecipeSource
+        internal class RecipeSource : IRecipeSource
         {
             private readonly CalculatorService service;
             private readonly Dictionary<string, ItemData> lookup;
-            public RecipeSource(CalculatorService service, Dictionary<string, ItemData> lookup)
+            private readonly string rootTag;
+            /// <param name="rootTag">the item being priced, the only one allowed to use an unverified discovered recipe</param>
+            public RecipeSource(CalculatorService service, Dictionary<string, ItemData> lookup, string rootTag)
             {
                 this.service = service;
                 this.lookup = lookup;
+                this.rootTag = rootTag;
             }
             public bool TryGetRecipes(string tag, out IReadOnlyList<RecipeOption> recipes)
             {
                 recipes = null;
                 if (!lookup.TryGetValue(tag, out var data) && !ManualConversions.TryGetValue(tag, out data))
                     return false;
+                if (data.Source == DiscoveredRecipeService.SourceName && tag != rootTag)
+                    return false; // uploaded by players: could be forged, must not lower the cost of other crafts
                 var list = service.EnumerateRecipeCandidates(data)
                     .Where(c => IsRecursiveCraftCandidate(c.recipeType))
                     .Select(c => new RecipeOption(c.ingredients.Select(i => (i.ItemId, i.Count)).ToList(), c.yield,

@@ -15,6 +15,10 @@ public class ItemData
     public string slayer_req { get; set; }
     public string crafttext { get; set; }
     public string Type { get; set; }
+    /// <summary>Where the recipe came from, null for the NEU repo, <see cref="Services.DiscoveredRecipeService.SourceName"/> for recipes players opened in-game.</summary>
+    public string Source { get; set; }
+    /// <summary>Raw requirement lines of a discovered recipe (e.g. "§7Requires §aCopper Collection V§c").</summary>
+    public List<string> Requirements { get; set; }
 
     public IEnumerable<string> GetIngredients()
     {

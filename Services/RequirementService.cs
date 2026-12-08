@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -42,6 +43,8 @@ public partial class RequirementService
                 }
             }
         }
+        if (item.Requirements?.Count > 0)
+            ApplyRequirementLines(result, item.Requirements);
         var items = await hypixelItemService.GetItemsAsync();
         if (!string.IsNullOrEmpty(item.slayer_req))
         {
@@ -120,38 +123,29 @@ public partial class RequirementService
         if (recipes.Count == 0)
             return;
         var recipe = recipes.OrderByDescending(r => r.Requirements.Count).ThenByDescending(r => r.LastUpdated).First();
-        var matchingSkill = recipe.Requirements.FirstOrDefault(r => r.Contains("Skill "));
-        if (matchingSkill != null)
-        {
-            var match = Regex.Match(matchingSkill, @"§a(.*) Skill (\d+)");
-            result.ReqSkill = new RequiredSkill()
-            {
-                Name = match.Groups[1].Value,
-                Level = int.Parse(match.Groups[2].Value)
-            };
-            logger.LogInformation($"Found skill requirement for {result.ItemId} {result.ReqSkill.Name} {result.ReqSkill.Level}");
-        }
-        var slayerRequirement = recipe.Requirements.FirstOrDefault(r => r.Contains("Slayer "));
-        if (slayerRequirement != null)
-        {
-            var match = Regex.Match(slayerRequirement, @"§cRequires §.(.*) Slayer (\d+)");
-            result.ReqSlayer = new RequiredCollection()
-            {
-                Name = match.Groups[1].Value,
-                Level = int.Parse(match.Groups[2].Value)
-            };
-            logger.LogInformation($"Found slayer requirement for {result.ItemId} {result.ReqSlayer.Name} {result.ReqSlayer.Level}");
-        }
-        var collectionRequirement = recipe.Requirements.FirstOrDefault(r => r.Contains("Collection "));
-        if (collectionRequirement != null)
-        {
-            var match = Regex.Match(collectionRequirement, @"Requires §.(.*) Collection (.+)§c");
+        ApplyRequirementLines(result, recipe.Requirements);
+        logger.LogInformation("Applied requirements for {Tag}", result.ItemId);
+    }
+
+    /// <summary>
+    /// Reads skill, slayer and collection requirement lines as captured from the in-game recipe view
+    /// (e.g. "§7Requires §aCopper Collection V§c") into the craft. Lines that do not match are ignored.
+    /// </summary>
+    internal static void ApplyRequirementLines(ProfitableCraft result, IEnumerable<string> requirements)
+    {
+        var lines = requirements?.ToList() ?? [];
+        var skill = Regex.Match(lines.FirstOrDefault(r => r.Contains("Skill ")) ?? "", @"§a(.*) Skill (\d+)");
+        if (skill.Success)
+            result.ReqSkill = new RequiredSkill() { Name = skill.Groups[1].Value, Level = int.Parse(skill.Groups[2].Value) };
+        var slayer = Regex.Match(lines.FirstOrDefault(r => r.Contains("Slayer ")) ?? "", @"§cRequires §.(.*) Slayer (\d+)");
+        if (slayer.Success)
+            result.ReqSlayer = new RequiredCollection() { Name = slayer.Groups[1].Value, Level = int.Parse(slayer.Groups[2].Value) };
+        var collection = Regex.Match(lines.FirstOrDefault(r => r.Contains("Collection ")) ?? "", @"Requires §.(.*) Collection (.+)§c");
+        if (collection.Success)
             result.ReqCollection = new RequiredCollection()
             {
-                Name = match.Groups[1].Value,
-                Level = int.TryParse(match.Groups[2].Value, out var lvl) ? lvl : Roman.From(match.Groups[2].Value)
+                Name = collection.Groups[1].Value,
+                Level = int.TryParse(collection.Groups[2].Value, out var level) ? level : Roman.From(collection.Groups[2].Value)
             };
-            logger.LogInformation($"Found collection requirement for {result.ItemId} {result.ReqCollection.Name} {result.ReqCollection.Level}");
-        }
     }
 }

@@ -63,4 +63,16 @@ public class GeorgePetOfferServiceTests
         Assert.Equal("PET_BLUE_WHALE;4", legendaryBlueWhale.ItemTag);
         Assert.Equal(5_000_000, legendaryBlueWhale.Price);
     }
+
+    [Theory]
+    [InlineData("PET_SQUID;0", 50_000)]
+    [InlineData("PET_SQUID;4", 1_000_000)]
+    public async Task GetSnapshotAsync_UsesSkyblock028SquidPrices(string tag, double expected)
+    {
+        var service = CreateService(out _);
+
+        var snapshot = await service.GetSnapshotAsync(new List<Item> { new Item { Tag = tag, Tier = null } }, forceRefresh: true);
+
+        Assert.Equal(expected, snapshot.OffersByTag[tag].Price);
+    }
 }

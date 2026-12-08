@@ -11,6 +11,14 @@ namespace Coflnet.Sky.Crafts.Services;
 
 public class CraftingRecipeService(HypixelItemService itemService, PlayerState.Client.Api.IItemsApi itemsApi)
 {
+    /// <summary>Every item id the NEU repo has a file for, with or without a recipe.</summary>
+    public ISet<string> NeuItemTags()
+    {
+        return Directory.EnumerateFiles("itemData/items", "*.json")
+            .Select(Path.GetFileNameWithoutExtension)
+            .ToHashSet();
+    }
+
     public IEnumerable<ItemData> CraftAbleItems()
     {
         var levelBooks = new List<ItemData>();
