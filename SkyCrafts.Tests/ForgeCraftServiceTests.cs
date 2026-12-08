@@ -116,7 +116,7 @@ public class ForgeCraftServiceTests
     {
         var config = Substitute.For<IConfiguration>();
         var itemsApi = Substitute.For<IItemsApi>();
-        itemsApi.ApiItemsNpccostGetAsync(cancellationToken: Arg.Any<System.Threading.CancellationToken>()).Returns(new List<NpcCost>());
+        itemsApi.ApiItemsNpccostGetAsync().Returns(new List<NpcCost>());
         var calculator = new PricedCalculator(config, itemsApi, 1_000_000);
         var item = ForgeItem("SOME_LANTERN", 2 * 3600, "RAW:100");
         item.displayname = "§a" + name;
