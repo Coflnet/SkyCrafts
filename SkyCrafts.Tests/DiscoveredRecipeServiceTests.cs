@@ -36,7 +36,7 @@ public class DiscoveredRecipeServiceTests
     };
 
     private static List<ItemData> Convert(params Recipe[] recipes)
-        => DiscoveredRecipeService.Convert(recipes, Names, new HashSet<string>());
+        => DiscoveredRecipeService.Convert(recipes, Names, NeuCatalog.Empty);
 
     private static DiscoveredRecipeService NewService(IItemsApi api)
         => new(api, NullLogger<DiscoveredRecipeService>.Instance, () => Task.FromResult(Names));
@@ -119,18 +119,93 @@ public class DiscoveredRecipeServiceTests
         Assert.Equal(DiscoveredRecipeService.SourceName, merged.Single(i => i.internalname == "IRON_ENGINE").Source);
     }
 
+    private static ItemData BatPersonRing() => new()
+    {
+        internalname = "BAT_PERSON_RING", Type = "crafting", recipe = new Coflnet.Sky.Crafts.Models.Recipe
+        {
+            A1 = "SPOOKY_SHARD:1", A2 = "ECTOPLASM:8", A3 = "SPOOKY_SHARD:1",
+            B1 = "ECTOPLASM:8", B2 = "BAT_PERSON_TALISMAN:1", B3 = "ECTOPLASM:8",
+            C1 = "SPOOKY_SHARD:1", C2 = "ECTOPLASM:8", C3 = "SPOOKY_SHARD:1"
+        }
+    };
+
+    private static readonly Dictionary<string, string> RingNames = new()
+    {
+        ["NEW_SWORD"] = "New Sword", ["SPOOKY_SHARD"] = "s", ["ECTOPLASM"] = "e", ["BAT_PERSON_TALISMAN"] = "t", ["IRON_INGOT"] = "i"
+    };
+
+    private static Recipe RingGridAs(string result, DateTime updated) => Discovered(result, updated, 1,
+        ("SPOOKY_SHARD", 1), ("ECTOPLASM", 8), ("SPOOKY_SHARD", 1), ("ECTOPLASM", 8),
+        ("BAT_PERSON_TALISMAN", 1), ("ECTOPLASM", 8), ("SPOOKY_SHARD", 1), ("ECTOPLASM", 8), ("SPOOKY_SHARD", 1));
+
+    [Fact]
+    public void Convert_GridNeuListsForAnotherItemFallsBackToTheOlderCapture()
+    {
+        // live 2026-12-08: a capture stored the Bat Person Ring grid with GIANTS_SWORD as result (48M fake profit)
+        var neu = new NeuCatalog([BatPersonRing()], []);
+        var good = Discovered("NEW_SWORD", Now.AddDays(-1), 1, ("IRON_INGOT", 2));
+
+        var item = Assert.Single(DiscoveredRecipeService.Convert([RingGridAs("NEW_SWORD", Now), good], RingNames, neu));
+
+        Assert.Equal(["IRON_INGOT:2"], item.recipes[0].inputs);
+        Assert.Empty(DiscoveredRecipeService.Convert([RingGridAs("NEW_SWORD", Now)], RingNames, neu));
+    }
+
+    [Fact]
+    public void Convert_GridInNeuRecipesListIsMatchedToo()
+    {
+        var ring = BatPersonRing();
+        ring.recipes = [new NewRecipe { type = "crafting", A1 = ring.recipe.A1, A2 = ring.recipe.A2, A3 = ring.recipe.A3,
+            B1 = ring.recipe.B1, B2 = ring.recipe.B2, B3 = ring.recipe.B3, C1 = ring.recipe.C1, C2 = ring.recipe.C2, C3 = ring.recipe.C3 }];
+        ring.recipe = null;
+
+        Assert.Empty(DiscoveredRecipeService.Convert([RingGridAs("NEW_SWORD", Now)], RingNames, new NeuCatalog([ring], [])));
+    }
+
+    [Fact]
+    public void Convert_SkipsItemsNeuKnowsWithoutRecipe_KeepsNewItems()
+    {
+        // live 2026-12-08: NEU's 0.28 update removed the LIGHT_BAIT recipe, a capture from before 0.28 brought it back
+        var names = new Dictionary<string, string>
+        {
+            ["LIGHT_BAIT"] = "Legendary Bait", ["PRISMARINE_CRYSTALS"] = "p", ["RAW_FISH"] = "f", ["IRON_ENGINE"] = "i", ["IRON_INGOT"] = "i"
+        };
+        var neu = new NeuCatalog([], ["LIGHT_BAIT", "RAW_FISH"]);
+        var recipes = new[]
+        {
+            Discovered("LIGHT_BAIT", null, 1, ("PRISMARINE_CRYSTALS", 2), ("RAW_FISH", 1)),
+            Discovered("IRON_ENGINE", null, 1, ("IRON_INGOT", 9))
+        };
+
+        var item = Assert.Single(DiscoveredRecipeService.Convert(recipes, names, neu));
+
+        Assert.Equal("IRON_ENGINE", item.internalname);
+    }
+
+    [Fact]
+    public void GridSignature_KeepsShapeButNotPosition()
+    {
+        var bait = new Coflnet.Sky.Crafts.Models.Recipe { B1 = "INK_SACK:1", B2 = "RAW_FISH" };
+        var shifted = new Coflnet.Sky.Crafts.Models.Recipe { C2 = "INK_SACK:1", C3 = "RAW_FISH:1", A1 = " " };
+        var vertical = new Coflnet.Sky.Crafts.Models.Recipe { A1 = "INK_SACK:1", B1 = "RAW_FISH:1" };
+
+        Assert.Equal(NeuCatalog.GridSignature(bait), NeuCatalog.GridSignature(shifted));
+        Assert.NotEqual(NeuCatalog.GridSignature(bait), NeuCatalog.GridSignature(vertical));
+        Assert.Null(NeuCatalog.GridSignature(new Coflnet.Sky.Crafts.Models.Recipe()));
+    }
+
     [Fact]
     public async Task Refresh_FailureKeepsLastGoodData()
     {
         var api = Substitute.For<IItemsApi>();
         var service = NewService(api);
         api.ApiItemsRecipeGetAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns([Engine()]);
-        Assert.True(await service.RefreshAsync(new HashSet<string>()));
+        Assert.True(await service.RefreshAsync(NeuCatalog.Empty));
         var good = service.Current;
 
         api.ApiItemsRecipeGetAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns<List<Recipe>>(_ => throw new InvalidOperationException("unreachable"));
-        Assert.False(await service.RefreshAsync(new HashSet<string>()));
+        Assert.False(await service.RefreshAsync(NeuCatalog.Empty));
 
         Assert.Same(good, service.Current);
         Assert.Single(service.Current);
@@ -142,12 +217,12 @@ public class DiscoveredRecipeServiceTests
         var api = Substitute.For<IItemsApi>();
         var service = NewService(api);
         api.ApiItemsRecipeGetAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns([Engine()]);
-        await service.RefreshAsync(new HashSet<string>());
+        await service.RefreshAsync(NeuCatalog.Empty);
         var first = service.Current;
 
         api.ApiItemsRecipeGetAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns([Engine(), Discovered("IRON_ENGINE", null, 1, ("IRON_INGOT", 9))]);
-        await service.RefreshAsync(new HashSet<string>());
+        await service.RefreshAsync(NeuCatalog.Empty);
 
         Assert.Single(first);
         Assert.Equal(2, service.Current.Count);
@@ -223,7 +298,7 @@ public class DiscoveredRecipeServiceTests
         var names = new Dictionary<string, string> { ["WOOD"] = "Wood", ["WOOD_AXE"] = "Axe" };
         var recipe = Discovered("WOOD:2", null, 4, ("WOOD:1", 1));
 
-        var item = Assert.Single(DiscoveredRecipeService.Convert([recipe], names, new HashSet<string>()));
+        var item = Assert.Single(DiscoveredRecipeService.Convert([recipe], names, NeuCatalog.Empty));
 
         Assert.Equal("WOOD-2", item.internalname);
         Assert.Equal(["WOOD-1:1"], item.recipes[0].inputs);
@@ -237,7 +312,7 @@ public class DiscoveredRecipeServiceTests
         var newer = Discovered("WOOD-2", Now, 1, ("A", 2));
         var names = new Dictionary<string, string> { ["WOOD"] = "Wood", ["A"] = "a" };
 
-        var item = Assert.Single(DiscoveredRecipeService.Convert([older, newer], names, new HashSet<string>()));
+        var item = Assert.Single(DiscoveredRecipeService.Convert([older, newer], names, NeuCatalog.Empty));
 
         Assert.Equal(["A:2"], item.recipes[0].inputs);
     }
@@ -248,7 +323,7 @@ public class DiscoveredRecipeServiceTests
         var recipe = Discovered("IRON_ENGINE", null, 1, ("NEU_ONLY_ITEM", 1));
 
         Assert.Empty(Convert(recipe));
-        Assert.Single(DiscoveredRecipeService.Convert([recipe], Names, new HashSet<string> { "NEU_ONLY_ITEM" }));
+        Assert.Single(DiscoveredRecipeService.Convert([recipe], Names, new NeuCatalog([], ["NEU_ONLY_ITEM"])));
     }
 
     [Fact]
@@ -334,10 +409,10 @@ public class DiscoveredRecipeServiceTests
             NullLogger<HypixelItemNameProvider>.Instance);
         var service = new DiscoveredRecipeService(api, NullLogger<DiscoveredRecipeService>.Instance, provider.GetAsync);
 
-        await service.RefreshAsync(new HashSet<string>());
+        await service.RefreshAsync(NeuCatalog.Empty);
         Assert.Empty(service.Current);
         released = true;
-        await service.RefreshAsync(new HashSet<string>());
+        await service.RefreshAsync(NeuCatalog.Empty);
 
         Assert.Equal("COPPER_ENGINE", Assert.Single(service.Current).internalname);
     }

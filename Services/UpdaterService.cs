@@ -68,6 +68,7 @@ namespace Coflnet.Sky.Crafts.Services
             var craftable = craftingRecipeService.CraftAbleItems().ToList();
             craftable.AddRange(await craftingRecipeService.LoadExtraCraftable());
             var neuCraftable = craftable;
+            neuItemTags = craftingRecipeService.NeuItemTags();
             craftable = await CombineWithDiscovered(neuCraftable, stoppingToken);
             await getBazaarItemsTask;
             var i = 0;
@@ -100,14 +101,17 @@ namespace Coflnet.Sky.Crafts.Services
             }
         }
 
+        /// <summary>Every NEU item id, recipe or not (see <see cref="NeuCatalog.Knows"/>); set once before the first combine.</summary>
+        private ISet<string> neuItemTags;
+
         /// <summary>
-        /// Adds recipes players discovered for items NEU has none for and publishes the lookup by reference.
+        /// Adds recipes players discovered for items NEU does not know and publishes the lookup by reference.
         /// A failing refresh keeps the last good discovered data (see <see cref="DiscoveredRecipeService.RefreshAsync"/>).
         /// </summary>
         internal async Task<List<ItemData>> CombineWithDiscovered(List<ItemData> neuCraftable, CancellationToken token = default)
         {
             if (discoveredRecipes != null)
-                lastDiscoveredRefreshFailed = !await discoveredRecipes.RefreshAsync(neuCraftable.Select(c => c.internalname).ToHashSet(), token);
+                lastDiscoveredRefreshFailed = !await discoveredRecipes.RefreshAsync(new NeuCatalog(neuCraftable, neuItemTags ?? new HashSet<string>()), token);
             var combined = DiscoveredRecipeService.Merge(neuCraftable, discoveredRecipes?.Current ?? []);
             Recipes = combined.GroupBy(c => c.internalname).Select(g => g.First()).ToDictionary(c => c.internalname, c => c);
             RemoveStaleDiscoveredCrafts(Recipes);
