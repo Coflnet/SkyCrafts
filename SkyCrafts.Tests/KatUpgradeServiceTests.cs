@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Coflnet.Sky.Crafts.Controllers;
 using Coflnet.Sky.Crafts.Services;
@@ -50,5 +51,74 @@ public class KatUpgradeServiceTests
         // A level 100 pet gets 30% off in game: 87.5m for rare to epic, 175m for epic to legendary.
         Assert.Equal(125_000_000, Assert.Single(upgrades, c => c.Name == "Scatha" && c.BaseRarity == Tier.RARE).Cost);
         Assert.Equal(250_000_000, Assert.Single(upgrades, c => c.Name == "Scatha" && c.BaseRarity == Tier.EPIC).Cost);
+    }
+
+    [Fact]
+    public async Task RawKatDataContainsCopperGolemEngineLadder()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["API_BASE_URL"] = "https://sky.coflnet.com" })
+            .Build();
+        var service = new KatUpgradeService(configuration, NullLogger<KatUpgradeService>.Instance);
+        var controller = new KatController(NullLogger<KatController>.Instance, service);
+
+        var upgrades = (await controller.GetUpgradeData()).Where(c => c.ItemTag == "PET_COPPER_GOLEM").ToList();
+
+        // wiki Copper_Golem_Pet (0.28): 5/10/15/30 minutes, one engine per step, no coins
+        Assert.Equal(4, upgrades.Count);
+        AssertStep(upgrades, Tier.COMMON, 5, "SMALL_COPPER_ENGINE");
+        AssertStep(upgrades, Tier.UNCOMMON, 10, "MEDIUM_COPPER_ENGINE");
+        AssertStep(upgrades, Tier.RARE, 15, "LARGE_COPPER_ENGINE");
+        AssertStep(upgrades, Tier.EPIC, 30, "GIANT_COPPER_ENGINE");
+    }
+
+    [Fact]
+    public async Task RawKatDataContainsDolphinCharmLadder()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["API_BASE_URL"] = "https://sky.coflnet.com" })
+            .Build();
+        var service = new KatUpgradeService(configuration, NullLogger<KatUpgradeService>.Instance);
+        var controller = new KatController(NullLogger<KatController>.Instance, service);
+
+        var upgrades = (await controller.GetUpgradeData()).Where(c => c.ItemTag == "PET_DOLPHIN").ToList();
+
+        // 0.28 Fishing Outpost rework (wiki Dolphin_Pet staged Kat table + Dolphin_Charms): one soulbound charm per step,
+        // up to Mythic. Charms have no market, so MaterialCost prices them as unavailable and no Dolphin Kat flip is shown.
+        Assert.Equal(5, upgrades.Count);
+        Assert.Equal(new[] { "SMALL_DOLPHIN_CHARM", "MEDIUM_DOLPHIN_CHARM", "LARGE_DOLPHIN_CHARM", "GIANT_DOLPHIN_CHARM", "MASSIVE_DOLPHIN_CHARM" },
+            upgrades.OrderBy(u => u.BaseRarity).Select(u => u.Material));
+        Assert.Equal(100_000, upgrades.Single(u => u.BaseRarity == Tier.LEGENDARY).Cost);
+        Assert.Equal(10 / 60.0, upgrades.Single(u => u.BaseRarity == Tier.LEGENDARY).Hours, 6);
+    }
+
+    [Fact]
+    public async Task RawKatDataContainsIronGolemEngineLadder()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["API_BASE_URL"] = "https://sky.coflnet.com" })
+            .Build();
+        var service = new KatUpgradeService(configuration, NullLogger<KatUpgradeService>.Instance);
+        var controller = new KatController(NullLogger<KatController>.Instance, service);
+
+        var upgrades = (await controller.GetUpgradeData()).Where(c => c.ItemTag == "PET_IRON_GOLEM").ToList();
+
+        // wiki Iron_Engines + Golemsmith_Gertrude (0.28): Common bought from Gertrude, one Iron Engine per step.
+        // The Kat times are not on the wiki yet (2026-12-08); they mirror the Copper Golem ladder.
+        Assert.Equal(4, upgrades.Count);
+        AssertStep(upgrades, Tier.COMMON, 5, "SMALL_IRON_ENGINE");
+        AssertStep(upgrades, Tier.UNCOMMON, 10, "MEDIUM_IRON_ENGINE");
+        AssertStep(upgrades, Tier.RARE, 15, "LARGE_IRON_ENGINE");
+        AssertStep(upgrades, Tier.EPIC, 30, "GIANT_IRON_ENGINE");
+        Assert.DoesNotContain(upgrades, u => u.ItemTag == "PET_GOLEM");
+    }
+
+    private static void AssertStep(List<Coflnet.Sky.Crafts.Models.KatUpgradeCost> upgrades, Tier rarity, int minutes, string engine)
+    {
+        var step = Assert.Single(upgrades, u => u.BaseRarity == rarity);
+        Assert.Equal(minutes / 60.0, step.Hours, 6);
+        Assert.Equal(0, step.Cost);
+        Assert.Equal(engine, step.Material);
+        Assert.Equal(1, step.Amount);
     }
 }

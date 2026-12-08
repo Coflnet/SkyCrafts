@@ -310,7 +310,8 @@ public sealed class GeorgePetOfferService
         var scatha = CreatePriceMap((CoreTier.RARE, 1_000), (CoreTier.EPIC, 2_000), (CoreTier.LEGENDARY, 5_000));
         var skeletonHorse = CreatePriceMap((CoreTier.LEGENDARY, 500_000));
         var spirit = CreatePriceMap((CoreTier.EPIC, 2_000), (CoreTier.LEGENDARY, 5_000));
-        var squid = CreatePriceMap((CoreTier.COMMON, 100), (CoreTier.UNCOMMON, 500), (CoreTier.RARE, 100_000), (CoreTier.EPIC, 200_000), (CoreTier.LEGENDARY, 500_000));
+        // 0.28.0 (alpha notes 2026-12-04, Pet Luck revamp): George pays more for Squid
+        var squid = CreatePriceMap((CoreTier.COMMON, 50_000), (CoreTier.UNCOMMON, 100_000), (CoreTier.RARE, 250_000), (CoreTier.EPIC, 500_000), (CoreTier.LEGENDARY, 1_000_000));
 
         void AddPets(IReadOnlyDictionary<CoreTier, double> priceMap, params string[] pets)
         {

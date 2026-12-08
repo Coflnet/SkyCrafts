@@ -248,30 +248,76 @@
     "amount2": 8
   },
   {
+    "name": "Copper_Golem",
+    "baseRarity": "Common",
+    "hours": 0.08333333333333333,
+    "cost": 0,
+    "material": "SMALL_COPPER_ENGINE",
+    "amount": 1
+  },
+  {
+    "name": "Copper_Golem",
+    "baseRarity": "Uncommon",
+    "hours": 0.16666666666666666,
+    "cost": 0,
+    "material": "MEDIUM_COPPER_ENGINE",
+    "amount": 1
+  },
+  {
+    "name": "Copper_Golem",
+    "baseRarity": "Rare",
+    "hours": 0.25,
+    "cost": 0,
+    "material": "LARGE_COPPER_ENGINE",
+    "amount": 1
+  },
+  {
+    "name": "Copper_Golem",
+    "baseRarity": "Epic",
+    "hours": 0.5,
+    "cost": 0,
+    "material": "GIANT_COPPER_ENGINE",
+    "amount": 1
+  },
+  {
     "name": "Dolphin",
     "baseRarity": "Common",
-    "hours": 24,
-    "cost": 1000
+    "hours": 0.008333333333333333,
+    "cost": 100,
+    "material": "SMALL_DOLPHIN_CHARM",
+    "amount": 1
   },
   {
     "name": "Dolphin",
     "baseRarity": "Uncommon",
-    "hours": 48,
-    "cost": 1000000
+    "hours": 0.016666666666666666,
+    "cost": 1000,
+    "material": "MEDIUM_DOLPHIN_CHARM",
+    "amount": 1
   },
   {
     "name": "Dolphin",
     "baseRarity": "Rare",
-    "hours": 168,
-    "cost": 10000000
+    "hours": 0.041666666666666664,
+    "cost": 10000,
+    "material": "LARGE_DOLPHIN_CHARM",
+    "amount": 1
   },
   {
     "name": "Dolphin",
     "baseRarity": "Epic",
-    "hours": 336,
-    "cost": 50000000,
-    "material": "ENCHANTED_RAW_FISH",
-    "amount": 16
+    "hours": 0.08333333333333333,
+    "cost": 50000,
+    "material": "GIANT_DOLPHIN_CHARM",
+    "amount": 1
+  },
+  {
+    "name": "Dolphin",
+    "baseRarity": "Legendary",
+    "hours": 0.16666666666666666,
+    "cost": 100000,
+    "material": "MASSIVE_DOLPHIN_CHARM",
+    "amount": 1
   },
   {
     "name": "Elephant",
@@ -650,6 +696,38 @@
     "amount": 512
   },
   {
+    "name": "Iron_Golem",
+    "baseRarity": "Common",
+    "hours": 0.08333333333333333,
+    "cost": 0,
+    "material": "SMALL_IRON_ENGINE",
+    "amount": 1
+  },
+  {
+    "name": "Iron_Golem",
+    "baseRarity": "Uncommon",
+    "hours": 0.16666666666666666,
+    "cost": 0,
+    "material": "MEDIUM_IRON_ENGINE",
+    "amount": 1
+  },
+  {
+    "name": "Iron_Golem",
+    "baseRarity": "Rare",
+    "hours": 0.25,
+    "cost": 0,
+    "material": "LARGE_IRON_ENGINE",
+    "amount": 1
+  },
+  {
+    "name": "Iron_Golem",
+    "baseRarity": "Epic",
+    "hours": 0.5,
+    "cost": 0,
+    "material": "GIANT_IRON_ENGINE",
+    "amount": 1
+  },
+  {
     "name": "Jellyfish",
     "baseRarity": "Epic",
     "hours": 240,
@@ -942,7 +1020,7 @@
     "baseRarity": "Common",
     "material": "SMALL_PIG_EAR",
     "amount": 1,
-    "hours":0.017
+    "hours": 0.017
   },
   {
     "name": "Pig",
@@ -1589,8 +1667,7 @@
     "cost": 10000,
     "material": "ENCHANTED_ROTTEN_FLESH",
     "amount": 8
-  }
-,
+  },
   {
     "name": "Crow",
     "baseRarity": "Common",
