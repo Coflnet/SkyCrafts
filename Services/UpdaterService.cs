@@ -31,15 +31,24 @@ namespace Coflnet.Sky.Crafts.Services
         public HashSet<string> BazaarItems = new();
         private IConfiguration config;
         public bool IteratedAll = false;
-        public Dictionary<string, ItemData> Recipes = new Dictionary<string, ItemData>();
+        // replaced by reference on refresh, never mutated in place, so concurrent readers see a consistent snapshot
+        public volatile Dictionary<string, ItemData> Recipes = new Dictionary<string, ItemData>();
+        private readonly DiscoveredRecipeService discoveredRecipes;
+        private static readonly TimeSpan DiscoveredRefreshInterval = TimeSpan.FromMinutes(45);
+        private static readonly TimeSpan DiscoveredRetryInterval = TimeSpan.FromMinutes(2);
+        private bool lastDiscoveredRefreshFailed;
+        /// <summary>A discovered craft costing less than this share of its sell value is treated as forged data.</summary>
+        internal const double ImplausibleCostShare = 0.1;
         Prometheus.Counter profitableFound = Prometheus.Metrics.CreateCounter("sky_craft_profitable", "How many profitable items were found");
 
         public UpdaterService(CraftingRecipeService craftingRecipeService,
                     CalculatorService calculatorService,
                     ILogger<UpdaterService> logger,
                     KatUpgradeService katService, IConfiguration config, Api.Client.Api.IPricesApi pricesApi, ForgeCraftService forgeCraftService,
-                    RequirementService skillService, PriceDropService priceDropService, NpcBuyService npcBuyService)
+                    RequirementService skillService, PriceDropService priceDropService, NpcBuyService npcBuyService,
+                    DiscoveredRecipeService discoveredRecipes = null)
         {
+            this.discoveredRecipes = discoveredRecipes;
             this.craftingRecipeService = craftingRecipeService;
             this.calculatorService = calculatorService;
             this.logger = logger;
@@ -58,11 +67,19 @@ namespace Coflnet.Sky.Crafts.Services
             var getBazaarItemsTask = GetBazaarItems();
             var craftable = craftingRecipeService.CraftAbleItems().ToList();
             craftable.AddRange(await craftingRecipeService.LoadExtraCraftable());
-            Recipes = craftable.GroupBy(c=>c.internalname).Select(g=>g.First()).ToDictionary(c => c.internalname, c => c);
+            var neuCraftable = craftable;
+            craftable = await CombineWithDiscovered(neuCraftable, stoppingToken);
             await getBazaarItemsTask;
             var i = 0;
+            var lastDiscoveredRefresh = DateTime.UtcNow;
             while (!stoppingToken.IsCancellationRequested)
             {
+                var interval = lastDiscoveredRefreshFailed ? DiscoveredRetryInterval : DiscoveredRefreshInterval;
+                if (DateTime.UtcNow - lastDiscoveredRefresh > interval)
+                {
+                    lastDiscoveredRefresh = DateTime.UtcNow;
+                    craftable = await CombineWithDiscovered(neuCraftable, stoppingToken);
+                }
                 await katService.Update();
                 calculatorService.ResetPriceCaches(); // price against fresh order books each pass
                 await IterateAll(craftable, stoppingToken);
@@ -81,6 +98,39 @@ namespace Coflnet.Sky.Crafts.Services
                     logger.LogError(e, "Failed to update forge flips");
                 }
             }
+        }
+
+        /// <summary>
+        /// Adds recipes players discovered for items NEU has none for and publishes the lookup by reference.
+        /// A failing refresh keeps the last good discovered data (see <see cref="DiscoveredRecipeService.RefreshAsync"/>).
+        /// </summary>
+        internal async Task<List<ItemData>> CombineWithDiscovered(List<ItemData> neuCraftable, CancellationToken token = default)
+        {
+            if (discoveredRecipes != null)
+                lastDiscoveredRefreshFailed = !await discoveredRecipes.RefreshAsync(neuCraftable.Select(c => c.internalname).ToHashSet(), token);
+            var combined = DiscoveredRecipeService.Merge(neuCraftable, discoveredRecipes?.Current ?? []);
+            Recipes = combined.GroupBy(c => c.internalname).Select(g => g.First()).ToDictionary(c => c.internalname, c => c);
+            RemoveStaleDiscoveredCrafts(Recipes);
+            logger.LogInformation("Loaded {Total} craftable items, {Discovered} only known from player discoveries",
+                combined.Count, combined.Count - neuCraftable.Count);
+            return combined;
+        }
+
+        /// <summary>Drops cached crafts of discovered recipes that vanished or are covered by NEU now.</summary>
+        internal void RemoveStaleDiscoveredCrafts(IReadOnlyDictionary<string, ItemData> recipes)
+        {
+            var stale = Crafts.Where(c => c.Value.Source == DiscoveredRecipeService.SourceName)
+                .Where(c => !recipes.TryGetValue(c.Key, out var data) || data.Source != DiscoveredRecipeService.SourceName)
+                .Select(c => c.Key).ToList();
+            foreach (var tag in stale)
+                Crafts.TryRemove(tag, out _);
+        }
+
+        /// <summary>Forged uploads tend to make an item nearly free, such crafts are not shown. Expects the sell price after the median cap, an inflated first-day price must not hide a genuine new item.</summary>
+        internal static bool IsImplausibleDiscovered(ItemData item, ProfitableCraft result)
+        {
+            return item.Source == DiscoveredRecipeService.SourceName
+                && result.SellPrice > 0 && result.CraftCost < result.SellPrice * ImplausibleCostShare;
         }
 
         private void AddRecipes()
@@ -187,6 +237,12 @@ namespace Coflnet.Sky.Crafts.Services
                     if (result.Type == EnchantBookRecipes.AnvilType && result.Unobtainable)
                         return; // anvil book built from books nobody can obtain, cost would be a sentinel
                     await TryAddmedianAndVolume(result, tag);
+                    if (IsImplausibleDiscovered(item, result))
+                    {
+                        logger.LogWarning("Dropping discovered craft {Tag}, cost {Cost} is implausibly below (capped) sell value {Sell}", tag, result.CraftCost, result.SellPrice);
+                        Crafts.TryRemove(tag, out _);
+                        return;
+                    }
                     Crafts[tag] = result;
                     await skillService.AssignRequirements(item, result, Crafts);
                     if (result.CraftCost < result.SellPrice)

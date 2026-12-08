@@ -101,16 +101,17 @@ public class KatUpgradeServiceTests
         var service = new KatUpgradeService(configuration, NullLogger<KatUpgradeService>.Instance);
         var controller = new KatController(NullLogger<KatController>.Instance, service);
 
-        var upgrades = (await controller.GetUpgradeData()).Where(c => c.ItemTag == "PET_IRON_GOLEM").ToList();
+        var all = await controller.GetUpgradeData();
+        var upgrades = all.Where(c => c.ItemTag == "PET_GOLEM").ToList();
 
-        // wiki Iron_Engines + Golemsmith_Gertrude (0.28): Common bought from Gertrude, one Iron Engine per step.
-        // The Kat times are not on the wiki yet (2026-12-08); they mirror the Copper Golem ladder.
+        // 0.28 renamed the Golem pet to "Iron Golem"; the tag stays PET_GOLEM (live auction "[Lvl 1] Iron Golem", 2026-12-08).
+        // wiki Iron_Engines: one Iron Engine per step. The Kat times are not on the wiki yet; they mirror the Copper Golem ladder.
         Assert.Equal(4, upgrades.Count);
         AssertStep(upgrades, Tier.COMMON, 5, "SMALL_IRON_ENGINE");
         AssertStep(upgrades, Tier.UNCOMMON, 10, "MEDIUM_IRON_ENGINE");
         AssertStep(upgrades, Tier.RARE, 15, "LARGE_IRON_ENGINE");
         AssertStep(upgrades, Tier.EPIC, 30, "GIANT_IRON_ENGINE");
-        Assert.DoesNotContain(upgrades, u => u.ItemTag == "PET_GOLEM");
+        Assert.DoesNotContain(all, u => u.ItemTag == "PET_IRON_GOLEM");
     }
 
     private static void AssertStep(List<Coflnet.Sky.Crafts.Models.KatUpgradeCost> upgrades, Tier rarity, int minutes, string engine)

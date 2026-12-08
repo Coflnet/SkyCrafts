@@ -17,6 +17,8 @@ namespace Coflnet.Sky.Crafts.Models
         public RequiredCollection ReqSlayer { get; set; }
         public RequiredSkill ReqSkill { get; set; }
         public string Type { get; set; }
+        /// <summary>Where the recipe comes from: null for NEU, "discovered" for recipes seen from players in-game (unverified).</summary>
+        public string Source { get; set; }
         public double Volume { get; set; }
         public float Median { get; set; }
         /// <summary>True when the chosen recipe needs an ingredient that can not be obtained (cost is a sentinel). Not serialized.</summary>

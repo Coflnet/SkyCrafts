@@ -575,11 +575,35 @@
   },
   {
     "name": "Golem",
+    "baseRarity": "Common",
+    "hours": 0.08333333333333333,
+    "cost": 0,
+    "material": "SMALL_IRON_ENGINE",
+    "amount": 1
+  },
+  {
+    "name": "Golem",
+    "baseRarity": "Uncommon",
+    "hours": 0.16666666666666666,
+    "cost": 0,
+    "material": "MEDIUM_IRON_ENGINE",
+    "amount": 1
+  },
+  {
+    "name": "Golem",
+    "baseRarity": "Rare",
+    "hours": 0.25,
+    "cost": 0,
+    "material": "LARGE_IRON_ENGINE",
+    "amount": 1
+  },
+  {
+    "name": "Golem",
     "baseRarity": "Epic",
-    "hours": 480,
-    "cost": 10000000,
-    "material": "ENCHANTED_IRON_BLOCK",
-    "amount": 8
+    "hours": 0.5,
+    "cost": 0,
+    "material": "GIANT_IRON_ENGINE",
+    "amount": 1
   },
   {
     "name": "Guardian",
@@ -694,38 +718,6 @@
     "cost": 5000000,
     "material": "WOLF_TOOTH",
     "amount": 512
-  },
-  {
-    "name": "Iron_Golem",
-    "baseRarity": "Common",
-    "hours": 0.08333333333333333,
-    "cost": 0,
-    "material": "SMALL_IRON_ENGINE",
-    "amount": 1
-  },
-  {
-    "name": "Iron_Golem",
-    "baseRarity": "Uncommon",
-    "hours": 0.16666666666666666,
-    "cost": 0,
-    "material": "MEDIUM_IRON_ENGINE",
-    "amount": 1
-  },
-  {
-    "name": "Iron_Golem",
-    "baseRarity": "Rare",
-    "hours": 0.25,
-    "cost": 0,
-    "material": "LARGE_IRON_ENGINE",
-    "amount": 1
-  },
-  {
-    "name": "Iron_Golem",
-    "baseRarity": "Epic",
-    "hours": 0.5,
-    "cost": 0,
-    "material": "GIANT_IRON_ENGINE",
-    "amount": 1
   },
   {
     "name": "Jellyfish",

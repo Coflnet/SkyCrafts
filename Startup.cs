@@ -30,6 +30,11 @@ namespace Coflnet.Sky.Crafts
             });
             services.AddSingleton<CalculatorService>();
             services.AddSingleton<CraftingRecipeService>();
+            services.AddSingleton(provider => HypixelItemNameProvider.FromHypixel(provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>()));
+            services.AddSingleton(provider => new DiscoveredRecipeService(
+                provider.GetRequiredService<PlayerState.Client.Api.IItemsApi>(),
+                provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<DiscoveredRecipeService>>(),
+                provider.GetRequiredService<HypixelItemNameProvider>().GetAsync));
             services.AddSingleton<UpdaterService>();
             services.AddSingleton<CollectionService>();
             services.AddSingleton<KatUpgradeService>();
