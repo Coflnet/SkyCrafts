@@ -28,6 +28,7 @@ namespace Coflnet.Sky.Crafts
             services.AddControllers().AddJsonOptions(json=>{
                 json.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
             });
+            services.AddSingleton<TopBuyOrderAverage>();
             services.AddSingleton<CalculatorService>();
             services.AddSingleton<CraftingRecipeService>();
             services.AddSingleton(provider => HypixelItemNameProvider.FromHypixel(provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>()));
@@ -60,6 +61,7 @@ namespace Coflnet.Sky.Crafts
             services.AddSingleton<NpcBuyService>();
             services.AddHostedService<UpdaterService>(provider => provider.GetService<UpdaterService>());
             services.AddHostedService<NpcSellRefresher>();
+            services.AddHostedService<TopBuyOrderSampler>();
 
             services.AddCoflnetCore();
             services.AddResponseCaching();

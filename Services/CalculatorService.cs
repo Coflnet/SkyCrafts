@@ -80,6 +80,7 @@ namespace Coflnet.Sky.Crafts.Services
         private IBazaarApi bazaarApi;
         private IOrderBookApi orderBookApi;
         private IBazaarFlipperApi bazaarFlipperApi;
+        private readonly TopBuyOrderAverage topBuyOrderAverage;
         private Dictionary<string, double> npcCosts;
         private Dictionary<string, int> npcStock;
         // The whole bazaar (summary prices + full order books) is pulled in two batch calls per pass
@@ -102,8 +103,9 @@ namespace Coflnet.Sky.Crafts.Services
         private bool loggedCoinsPerCopperFallback;
 
         public CalculatorService(IConfiguration config, IItemsApi playerItemsApi, IBazaarApi bazaarApi = null, IOrderBookApi orderBookApi = null,
-            IBazaarFlipperApi bazaarFlipperApi = null)
+            IBazaarFlipperApi bazaarFlipperApi = null, TopBuyOrderAverage topBuyOrderAverage = null)
         {
+            this.topBuyOrderAverage = topBuyOrderAverage ?? new TopBuyOrderAverage();
             this.config = config;
             this.playerItemsApi = playerItemsApi;
             this.bazaarApi = bazaarApi;
@@ -203,7 +205,8 @@ namespace Coflnet.Sky.Crafts.Services
         /// <summary>A single batch snapshot of the bazaar shared across an entire pricing pass.</summary>
         private sealed record BazaarBatch(
             Dictionary<string, Bazaar.Client.Model.OrderBook> Books,
-            Dictionary<string, Bazaar.Client.Model.ItemPrice> Prices);
+            Dictionary<string, Bazaar.Client.Model.ItemPrice> Prices,
+            Dictionary<string, double> AverageTopBuyOrders);
 
         public async Task<Dictionary<string, double>> GetNpcCosts()
         {
@@ -463,12 +466,14 @@ namespace Coflnet.Sky.Crafts.Services
                 var batch = await GetBazaarBatchAsync(bazaarItems);
                 batch.Prices.TryGetValue(bazaarTag, out var price);
                 batch.Books.TryGetValue(bazaarTag, out var book);
-                // Buy order channel: a competitive buy order sits at the insta-sell price and only
+                // Buy order channel: a competitive buy order sits at the insta-sell price (the top buy order,
+                // averaged over the last minutes so one snapshot does not decide the plan) and only
                 // ~30 minutes of insta-sell volume realistically fills it before the price moves on.
                 // The unit price includes outbidding the current top order by BuyOrderOutbidCoins (you
                 // must sit just above it to get filled) plus the BuyOrderTimeGateMarkup premium for the
                 // capital being tied up / at risk while the order fills over time instead of instantly.
-                if (price != null && price.SellPrice > 0)
+                var topBuyOrder = price == null ? 0 : batch.AverageTopBuyOrders.GetValueOrDefault(bazaarTag, price.SellPrice);
+                if (price != null && topBuyOrder > 0)
                 {
                     var hourlyInstaSell = (long)(price.DailySellVolume / (24 / BuyOrderFillHours));
                     // A single buy order can not hold more than MaxSingleOrderQuantity units regardless of
@@ -476,7 +481,7 @@ namespace Coflnet.Sky.Crafts.Services
                     // sequential orders, which is priced as extra craft-step effort, not a bigger tranche.
                     var orderCapacity = Math.Min(hourlyInstaSell, RealisticCraft.MaxSingleOrderQuantity);
                     if (orderCapacity > 0)
-                        tranches.Add(new PriceTranche((price.SellPrice + BuyOrderOutbidCoins) * BuyOrderTimeGateMarkup, orderCapacity, "order"));
+                        tranches.Add(new PriceTranche((topBuyOrder + BuyOrderOutbidCoins) * BuyOrderTimeGateMarkup, orderCapacity, "order"));
                 }
                 // Everything beyond that is insta-bought, walking the standing sell offers (SmartBuyer
                 // sorts cheapest first). The order book depth is a hard cap: you can not buy more than
@@ -565,7 +570,13 @@ namespace Coflnet.Sky.Crafts.Services
             var pricesTask = GetAllBazaarPricesAsync();
             var booksTask = GetAllOrderBooksAsync(bazaarItems);
             await Task.WhenAll(pricesTask, booksTask);
-            return new BazaarBatch(await booksTask, await pricesTask);
+            var prices = await pricesTask;
+            // the pass prices buy orders from the top order averaged over the last minutes (see TopBuyOrderAverage),
+            // frozen here like the rest of the batch so every item of the pass sees the same value
+            var now = DateTime.UtcNow;
+            topBuyOrderAverage.Record(prices.Values, now);
+            var averages = prices.ToDictionary(p => p.Key, p => topBuyOrderAverage.Average(p.Key, p.Value.SellPrice, now));
+            return new BazaarBatch(await booksTask, prices, averages);
         }
 
         private async Task<Dictionary<string, Bazaar.Client.Model.ItemPrice>> GetAllBazaarPricesAsync()
