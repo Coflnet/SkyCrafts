@@ -286,7 +286,7 @@ namespace Coflnet.Sky.Crafts.Services
                 tag = tag.Split(":").First();
             }
             if ((!Crafts.TryGetValue(tag, out ProfitableCraft existing) || existing.CraftCost != result.CraftCost || IteratedAll && result.Median == 0)
-                && result.CraftCost < int.MaxValue && !result.ItemId.StartsWith("ENCHANTMENT_"))
+                && result.CraftCost < int.MaxValue && result.Type != EnchantBookRecipes.AnvilType)
             {
                 // update volume and median
                 try
