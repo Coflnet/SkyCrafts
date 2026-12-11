@@ -30,7 +30,7 @@ namespace Coflnet.Sky.Crafts.Services
         public readonly ConcurrentDictionary<string, ProfitableCraft> Crafts = new();
         public HashSet<string> BazaarItems = new();
         private IConfiguration config;
-        public bool IteratedAll = false;
+        public volatile bool IteratedAll = false;
         // replaced by reference on refresh, never mutated in place, so concurrent readers see a consistent snapshot
         public volatile Dictionary<string, ItemData> Recipes = new Dictionary<string, ItemData>();
         private readonly DiscoveredRecipeService discoveredRecipes;
@@ -185,6 +185,7 @@ namespace Coflnet.Sky.Crafts.Services
                 ItemId = tag,
                 ItemName = tag,
                 CraftCost = 1,
+                Unobtainable = true, // This seeded recipe has no calculated ingredient cost yet.
                 SellPrice = 1,
                 Ingredients = ingredients
             };

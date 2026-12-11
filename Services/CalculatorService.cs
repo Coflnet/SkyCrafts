@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Net.Http.Json;
+using System.Threading;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Coflnet.Sky.Bazaar.Client.Api;
@@ -87,6 +89,8 @@ namespace Coflnet.Sky.Crafts.Services
         // and shared across every item and recursion level, so pricing is just dictionary lookups.
         private readonly object bazaarBatchLock = new();
         private Task<BazaarBatch> bazaarBatchTask;
+        private readonly object cleanPricesLock = new();
+        private Task<Dictionary<string, long>> cleanPricesTask;
         private readonly ConcurrentDictionary<(string tag, long quantity), Task<PriceResponse>> ahPriceCache = new();
         // Shared realistic-craft memo for the current pricing pass: every item in one pass prices
         // against the same frozen bazaar batch / CoinsPerBit / CoinsPerCopper, so a given (tag,
@@ -121,6 +125,8 @@ namespace Coflnet.Sky.Crafts.Services
         {
             lock (bazaarBatchLock)
                 bazaarBatchTask = null;
+            lock (cleanPricesLock)
+                cleanPricesTask = null;
             lock (coinsPerBitLock)
                 coinsPerBitTask = null;
             lock (coinsPerCopperLock)
@@ -238,10 +244,43 @@ namespace Coflnet.Sky.Crafts.Services
             return npcCosts;
         }
 
+        // A clean per-unit estimate is enough to value an output. Purchases still need live listing depth.
+        internal async Task<double> GetOutputSellPrice(string tag, HashSet<string> bazaarItems)
+        {
+            if (bazaarItems.Contains(tag))
+                return (await GetPriceFor(tag, 1)).BuyPrice - 0.1;
+            var baseUrl = config?["SNIPER_BASE_URL"];
+            if (!string.IsNullOrWhiteSpace(baseUrl))
+            {
+                Task<Dictionary<string, long>> batch;
+                lock (cleanPricesLock)
+                    batch = cleanPricesTask ??= LoadCleanPrices(baseUrl);
+                var prices = await batch;
+                if (prices.TryGetValue(tag, out var unitPrice) && unitPrice > 0)
+                    return unitPrice * 0.98;
+            }
+            return (await GetPriceFor(tag, 1)).SellPrice;
+        }
+
+        protected virtual async Task<Dictionary<string, long>> LoadCleanPrices(string baseUrl)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                return await client.GetFromJsonAsync<Dictionary<string, long>>(
+                    baseUrl.TrimEnd('/') + "/api/sniper/prices/clean", timeout.Token) ?? new();
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
+            {
+                Console.WriteLine($"Clean price batch unavailable for this pricing pass: {ex.Message}");
+                return new();
+            }
+        }
+
         public async Task<ProfitableCraft> GetCreaftingCost(ItemData item, Dictionary<string, ItemData> lookup, HashSet<string> bazaarItems)
         {
             var candidates = EnumerateRecipeCandidates(item).ToList();
-            var sellPriceTask = GetPriceFor(item.internalname, 1);
+            var sellPriceTask = GetOutputSellPrice(item.internalname, bazaarItems);
             var market = new MarketSource(this, bazaarItems);
             var recipeSource = new RecipeSource(this, lookup, item.internalname);
             var options = new RealisticCraft.Options();
@@ -263,8 +302,7 @@ namespace Coflnet.Sky.Crafts.Services
                 result.Ingredients = emptyIngredients;
                 result.CraftCost = 0;
                 result.BuyOrderCraftCost = 0;
-                var emptyPrice = await sellPriceTask;
-                result.SellPrice = bazaarItems.Contains(result.ItemId) ? emptyPrice.BuyPrice - 0.1 : emptyPrice.SellPrice;
+                result.SellPrice = await sellPriceTask;
                 result.Type = ResolveCraftType(item.recipes?.FirstOrDefault()?.type, emptyIngredients);
                 return result;
             }
@@ -298,8 +336,7 @@ namespace Coflnet.Sky.Crafts.Services
             result.ForgeTimeCost = chosenForgeTimeCost;
             result.Ingredients = chosen.ingredients;
             result.Unobtainable = !double.IsFinite(chosenPerUnitCost) || chosen.ingredients.Any(i => i.Unobtainable);
-            var itemPrice = await sellPriceTask;
-            result.SellPrice = bazaarItems.Contains(result.ItemId) ? itemPrice.BuyPrice - 0.1 : itemPrice.SellPrice;
+            result.SellPrice = await sellPriceTask;
             result.Type = ResolveCraftType(chosen.recipeType, chosen.ingredients);
             return result;
         }

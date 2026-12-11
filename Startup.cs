@@ -64,6 +64,8 @@ namespace Coflnet.Sky.Crafts
             services.AddHostedService<TopBuyOrderSampler>();
 
             services.AddCoflnetCore();
+            if (!string.IsNullOrWhiteSpace(Configuration["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]))
+                Coflnet.Sky.Core.JaegerSercieExtention.AddJaeger(services, Configuration, 0.001);
             services.AddResponseCaching();
             services.AddMemoryCache();
         }

@@ -91,6 +91,26 @@ namespace Coflnet.Sky.Crafts.Controllers
             return updaterService.Crafts.Values.Where(c => c != null).OrderByDescending(c => c.SellPrice - c.CraftCost);
         }
 
+        public record PublishedUnitCost(double? Cost, DateTime LastUpdated, double? CarpentryLimit = null);
+
+        [HttpGet("unit-costs")]
+        public ActionResult<Dictionary<string, PublishedUnitCost>> GetUnitCosts()
+        {
+            if (!updaterService.IteratedAll)
+                return StatusCode(503);
+            var costs = new Dictionary<string, PublishedUnitCost>();
+            foreach (var (tag, craft) in updaterService.Crafts)
+            {
+                if (craft is not { CraftCost: > 0 } || !double.IsFinite(craft.CraftCost))
+                    continue;
+                // Sniper's carpentry ceiling also applies to furniture with unobtainable ingredients.
+                double? carpentryLimit = craft.Type == "carpentry" ? Math.Min(craft.CraftCost, 10_000) : null;
+                if (!craft.Unobtainable || carpentryLimit.HasValue)
+                    costs[tag] = new(craft.Unobtainable ? null : craft.CraftCost, craft.LastUpdated, carpentryLimit);
+            }
+            return costs;
+        }
+
         [HttpGet]
         [Route("acquisition/{itemTag}")]
         [ResponseCache(Duration = 5, Location = ResponseCacheLocation.Any, VaryByQueryKeys = new[] { "quantity", "forceCraft" })]

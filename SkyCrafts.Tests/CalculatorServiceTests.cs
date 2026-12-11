@@ -31,6 +31,40 @@ public class CalculatorServiceTests
         }
     }
 
+    private sealed class OutputPrices(IConfiguration config) : CalculatorService(config, Substitute.For<IItemsApi>())
+    {
+        public int BatchReads;
+        public List<string> PriceReads { get; } = new();
+        protected override Task<Dictionary<string, long>> LoadCleanPrices(string baseUrl)
+        {
+            BatchReads++;
+            return Task.FromResult(new Dictionary<string, long> { ["SWORD"] = 1000, ["COAL"] = 700 });
+        }
+        protected override Task<PriceResponse> GetPriceFor(string tag, long count)
+        {
+            PriceReads.Add(tag);
+            return Task.FromResult(new PriceResponse { BuyPrice = 40, SellPrice = 30 });
+        }
+    }
+
+    [Fact]
+    public async Task OutputValuationSharesCleanBatchAndPreservesBazaarAndMissingTagPrices()
+    {
+        var config = Substitute.For<IConfiguration>();
+        config["SNIPER_BASE_URL"].Returns("http://sniper");
+        var calculator = new OutputPrices(config);
+        var bazaar = new HashSet<string> { "COAL" };
+        Assert.Equal(39.9, await calculator.GetOutputSellPrice("COAL", bazaar));
+        Assert.Equal(0, calculator.BatchReads);
+        Assert.Equal(980, await calculator.GetOutputSellPrice("SWORD", bazaar));
+        Assert.Equal(30, await calculator.GetOutputSellPrice("UNKNOWN", bazaar));
+        Assert.Equal(1, calculator.BatchReads);
+        Assert.Equal(new[] { "COAL", "UNKNOWN" }, calculator.PriceReads);
+        calculator.ResetPriceCaches();
+        Assert.Equal(980, await calculator.GetOutputSellPrice("SWORD", bazaar));
+        Assert.Equal(2, calculator.BatchReads);
+    }
+
     [Fact]
     public async Task GetNpcCosts_ReturnsCorrectPerUnitCost()
     {

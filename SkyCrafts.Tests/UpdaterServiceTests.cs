@@ -12,6 +12,26 @@ namespace SkyCrafts.Tests;
 public class UpdaterServiceTests
 {
     [Fact]
+    public void UnitCostsPublishObtainablePositiveFiniteQuotes()
+    {
+        var updater = new UpdaterService(null!, null!, NullLogger<UpdaterService>.Instance,
+            null!, null!, null!, null!, null!, null!, null!);
+        var controller = new CraftsController(NullLogger<CraftsController>.Instance, updater, null!, null!);
+        var publishedAt = DateTime.UtcNow;
+        updater.Crafts["PAPER"] = new() { CraftCost = 25, LastUpdated = publishedAt };
+        updater.Crafts["UNAVAILABLE"] = new() { CraftCost = 100, Unobtainable = true };
+        updater.Crafts["INVALID"] = new() { CraftCost = double.PositiveInfinity };
+        updater.Crafts["NO_RECIPE"] = new() { CraftCost = 0 };
+        updater.Crafts["IRON_CHEST"] = new() { Type = "carpentry", CraftCost = 240_000_000, Unobtainable = true, LastUpdated = publishedAt };
+        Assert.Equal(503, Assert.IsType<Microsoft.AspNetCore.Mvc.StatusCodeResult>(controller.GetUnitCosts().Result).StatusCode);
+        updater.IteratedAll = true;
+        var quotes = controller.GetUnitCosts().Value!;
+        Assert.Equal(2, quotes.Count);
+        Assert.Equal(new CraftsController.PublishedUnitCost(25, publishedAt), quotes["PAPER"]);
+        Assert.Equal(new CraftsController.PublishedUnitCost(null, publishedAt, 10_000), quotes["IRON_CHEST"]);
+    }
+
+    [Fact]
     public void ParallelCraftUpdates_PreserveEveryItemWithoutDuplicateIds()
     {
         var updater = new UpdaterService(null!, null!, NullLogger<UpdaterService>.Instance,
