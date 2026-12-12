@@ -48,7 +48,8 @@ public class ForgeCraftService
     private void UpdateItem(Dictionary<string, ItemData> timeLookup, ProfitableCraft? item)
     {
         var itemData = timeLookup[item.ItemId];
-        var time = itemData.recipes[0].duration + item.Ingredients.Sum(i => i.ForgeDuration);
+        var ownDuration = itemData.recipes[0].duration;
+        var time = ownDuration + item.Ingredients.Sum(i => i.ForgeDuration);
         var requiredLevel = 0;
         var cleanedName = ForgeRequirementLookup.Clean(itemData.displayname);
         var forgeRequirements = ForgeRequirementLookup.GetRequirements(itemData);
@@ -65,7 +66,8 @@ public class ForgeCraftService
         Flips[item.ItemId] = new ForgeFlip()
         {
             CraftData = item,
-            Duration = time,
+            Duration = ownDuration,
+            TotalDuration = time,
             RequiredHotMLevel = requiredLevel,
             ProfitPerHour = Math.Clamp((item.SellPrice - (item.CraftCost - item.ForgeTimeCost)) / Math.Max(time + 100, 300) * 3600, 0, int.MaxValue),
             Requirements = forgeRequirements?.ToDictionary(r => r.Key, r => int.Parse(r.Value))
@@ -78,9 +80,13 @@ public class ForgeFlip
 {
     public ProfitableCraft CraftData { get; set; }
     /// <summary>
-    /// Total forge-slot seconds, including the selected subcrafts and their required quantities.
+    /// Forge seconds of this item's own recipe, as shown in-game (without subcrafts).
     /// </summary>
     public long Duration { get; set; }
+    /// <summary>
+    /// Total forge-slot seconds, including the selected subcrafts and their required quantities.
+    /// </summary>
+    public long TotalDuration { get; set; }
     public int RequiredHotMLevel { get; set; }
     public double ProfitPerHour { get; set; }
     public Dictionary<string, int>? Requirements { get; set; }

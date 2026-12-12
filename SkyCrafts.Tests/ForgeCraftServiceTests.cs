@@ -53,9 +53,9 @@ public class ForgeCraftServiceTests
 
         var flip = Assert.Single(forge.FlipList);
         Assert.Equal(subcraftDuration, Assert.Single(craft.Ingredients).ForgeDuration);
-        Assert.Equal(30 + subcraftDuration, flip.Duration);
-        Assert.Equal(flip.Duration, plan.ForgeDuration);
-        Assert.Equal((craft.SellPrice - (craft.CraftCost - craft.ForgeTimeCost)) / Math.Max(flip.Duration + 100, 300) * 3600, flip.ProfitPerHour, 6);
+        Assert.Equal(30, flip.Duration);
+        Assert.Equal(30 + subcraftDuration, plan.ForgeDuration);
+        Assert.Equal((craft.SellPrice - (craft.CraftCost - craft.ForgeTimeCost)) / Math.Max(plan.ForgeDuration + 100, 300) * 3600, flip.ProfitPerHour, 6);
     }
 
     [Fact]
@@ -80,6 +80,33 @@ public class ForgeCraftServiceTests
         var flip = Assert.Single(forge.FlipList);
         var expected = (craft.SellPrice - 1000) / Math.Max(flip.Duration + 100, 300) * 3600;
         Assert.Equal(expected, flip.ProfitPerHour, 6);
+    }
+
+    [Fact]
+    public async Task TungstenPlateFlip_DurationIsOwnForgeTime_ProfitUsesSubforgeTotal()
+    {
+        var config = Substitute.For<IConfiguration>();
+        var itemsApi = Substitute.For<IItemsApi>();
+        itemsApi.ApiItemsNpccostGetAsync().Returns(new List<NpcCost>());
+        var calculator = new PricedCalculator(config, itemsApi, 1_000_000);
+        // In-game: 1 Glacite Amalgamation + 4 Refined Tungsten, 3h; Refined Tungsten is a 1h forge.
+        var plate = ForgeItem("TUNGSTEN_PLATE", 3 * 3600, "REFINED_TUNGSTEN:4");
+        plate.recipes[0].inputs.Add("GLACITE_AMALGAMATION:1");
+        var refined = ForgeItem("REFINED_TUNGSTEN", 3600, "RAW:160");
+        var items = new List<ItemData> { plate, refined };
+        var lookup = items.ToDictionary(i => i.internalname);
+        var craft = await calculator.GetCreaftingCost(plate, lookup, new());
+        var forge = new ForgeCraftService(config, NullLogger<ForgeCraftService>.Instance);
+
+        await forge.Update(new Dictionary<string, ProfitableCraft> { [plate.internalname] = craft }, items);
+
+        var flip = Assert.Single(forge.FlipList);
+        Assert.Equal(3 * 3600, flip.Duration);
+        // Forging the 4 Refined Tungsten is cheaper than buying, so their slot time still counts for profit.
+        var total = 3 * 3600 + 4 * 3600;
+        // Read through the serialized API shape so the regression also compiles against the old DTO.
+        Assert.Equal(total, (long?)Newtonsoft.Json.Linq.JObject.FromObject(flip)["TotalDuration"]);
+        Assert.Equal((craft.SellPrice - (craft.CraftCost - craft.ForgeTimeCost)) / (total + 100) * 3600, flip.ProfitPerHour, 6);
     }
 
     [Theory]
