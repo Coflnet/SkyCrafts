@@ -454,6 +454,16 @@ namespace Coflnet.Sky.Crafts.Services
         internal static bool IsRecursiveCraftCandidate(string recipeType) => recipeType != "npc_shop";
 
         /// <summary>
+        /// Npc shops stay out of recursion, except the ones paid only in copper (SkyMart). Those items have no
+        /// coin npc price and farming tools can't be auctioned, so the copper cost is the only way to price
+        /// the Mk. II and III farming tools crafted from them.
+        /// </summary>
+        internal static bool IsRecursiveCraftCandidate(string recipeType, IReadOnlyCollection<Ingredient> ingredients)
+            => IsRecursiveCraftCandidate(recipeType)
+                || ingredients.Any(i => i.ItemId == "SKYBLOCK_COPPER")
+                    && ingredients.All(i => i.ItemId == "SKYBLOCK_COPPER" || i.ItemId == "SKYBLOCK_COIN");
+
+        /// <summary>
         /// A bit/copper/mote priced ingredient makes the whole craft non-normal (pseudo-currency priced at a
         /// representative rate, or genuinely unobtainable for motes): the parent craft is tagged with that
         /// marker (taking priority over the recipe's own type) so it falls outside CraftsController's
@@ -803,7 +813,7 @@ namespace Coflnet.Sky.Crafts.Services
                 if (data.Source == DiscoveredRecipeService.SourceName && tag != rootTag)
                     return false; // uploaded by players: could be forged, must not lower the cost of other crafts
                 var list = service.EnumerateRecipeCandidates(data)
-                    .Where(c => IsRecursiveCraftCandidate(c.recipeType))
+                    .Where(c => IsRecursiveCraftCandidate(c.recipeType, c.ingredients))
                     .Select(c => new RecipeOption(c.ingredients.Select(i => (i.ItemId, i.Count)).ToList(), c.yield,
                         c.recipeType == "forge" ? data.recipes[0].duration : 0,
                         c.recipeType == "forge" ? ForgeRequirementLookup.GetHotmTier(data) ?? 0 : null))
