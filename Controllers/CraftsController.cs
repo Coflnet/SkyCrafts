@@ -41,7 +41,7 @@ namespace Coflnet.Sky.Crafts.Controllers
         [ResponseCache(Duration = 30, Location = ResponseCacheLocation.Any, NoStore = false)]
         public IEnumerable<ProfitableCraft> GetProfitable()
         {
-            return updaterService.Crafts.Values.Where(e => e != null).Where(c =>
+            return updaterService.Crafts.Values.Where(e => e is { RequirementsPending: false }).Where(c =>
                 (c.CraftCost < c.SellPrice * (1.0f - GetFeeRateForStartingBid((long)c.SellPrice) / 100) - 1
                     || c.CraftCost < c.SellPrice * 0.99 && updaterService.BazaarItems.Contains(c.ItemId)
                 ) && !c.Ingredients.Where(i => i.Cost <= 0).Any() && (c.Type == null || c.Type == "crafting") && c.Volume > 2);
@@ -55,7 +55,7 @@ namespace Coflnet.Sky.Crafts.Controllers
         [ResponseCache(Duration = 30, Location = ResponseCacheLocation.Any, NoStore = false)]
         public IEnumerable<ProfitableCraft> GetProfitableNpc()
         {
-            return updaterService.Crafts.Values.Where(e => e != null).Where(c =>
+            return updaterService.Crafts.Values.Where(e => e is { RequirementsPending: false }).Where(c =>
                 (c.CraftCost < c.SellPrice * (1.0f - GetFeeRateForStartingBid((long)c.SellPrice) / 100) - 1
                     || c.CraftCost < c.SellPrice * 0.99 && updaterService.BazaarItems.Contains(c.ItemId)
                 ) && !c.Ingredients.Where(i => i.Cost <= 0).Any() && (c.Type == "npc" || c.Type == "npc_shop")&& c.Volume > 2);

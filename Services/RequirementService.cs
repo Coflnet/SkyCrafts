@@ -17,7 +17,7 @@ public partial class RequirementService
     private CollectionService collectionService;
     private IItemsApi itemsApi;
     private ILogger<RequirementService> logger;
-    private ConcurrentDictionary<string, (RequiredSkill, RequiredCollection collection, RequiredCollection slayer, DateTime expires)> skillCache = new();
+    private readonly ConcurrentDictionary<string, (List<string> lines, DateTime expires)> recipeCache = new();
     private HypixelItemService hypixelItemService;
     public RequirementService(CollectionService collectionService, IItemsApi itemsApi, ILogger<RequirementService> logger, HypixelItemService hypixelItemService)
     {
@@ -92,39 +92,24 @@ public partial class RequirementService
             }
         }
 
-        if (result.ReqSkill == default)
-        {
-            try
-            {
-                if (skillCache.TryGetValue(result.ItemId, out var cache) && cache.expires.AddHours(1) > DateTime.UtcNow)
-                {
-                    result.ReqSkill = cache.Item1;
-                    if (cache.collection != default)
-                        result.ReqCollection = cache.collection;
-                    if (cache.slayer != default)
-                        result.ReqSlayer = cache.slayer;
-                }
-                else
-                {
-                    await AssignSkillRequirement(item, result);
-                    skillCache[result.ItemId] = (result.ReqSkill, result.ReqCollection, result.ReqSlayer, DateTime.UtcNow);
-                }
-            }
-            catch (System.Exception e)
-            {
-                logger.LogError(e, $"Error while assigning skill requirement for {item.internalname}");
-            }
-        }
-    }
-
-    private async Task AssignSkillRequirement(ItemData item, ProfitableCraft result)
-    {
-        var recipes = await itemsApi.ApiItemsRecipeTagGetAsync(result.ItemId);
-        if (recipes.Count == 0)
+        if (result.ReqSkill != default)
             return;
-        var recipe = recipes.OrderByDescending(r => r.Requirements.Count).ThenByDescending(r => r.LastUpdated).First();
-        ApplyRequirementLines(result, recipe.Requirements);
-        logger.LogInformation("Applied requirements for {Tag}", result.ItemId);
+
+        // Only recipe lines are item-specific. Collection unlocks inherited from subcrafts can change each pass.
+        if (recipeCache.TryGetValue(result.ItemId, out var cache) && cache.expires > DateTime.UtcNow)
+        {
+            if (cache.lines.Count > 0)
+                ApplyRequirementLines(result, cache.lines);
+            return;
+        }
+        var recipes = await itemsApi.ApiItemsRecipeTagGetAsync(result.ItemId);
+        var recipe = recipes.OrderByDescending(r => r.Requirements.Count).ThenByDescending(r => r.LastUpdated).FirstOrDefault();
+        if (recipe != null)
+        {
+            ApplyRequirementLines(result, recipe.Requirements);
+            logger.LogInformation("Applied requirements for {Tag}", result.ItemId);
+        }
+        recipeCache[result.ItemId] = (recipe?.Requirements ?? [], DateTime.UtcNow.AddHours(1));
     }
 
     /// <summary>

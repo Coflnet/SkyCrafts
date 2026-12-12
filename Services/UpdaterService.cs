@@ -37,6 +37,7 @@ namespace Coflnet.Sky.Crafts.Services
         private static readonly TimeSpan DiscoveredRefreshInterval = TimeSpan.FromMinutes(45);
         private static readonly TimeSpan DiscoveredRetryInterval = TimeSpan.FromMinutes(2);
         private bool lastDiscoveredRefreshFailed;
+        private int auctionQuoteFailures;
         /// <summary>A discovered craft costing less than this share of its sell value is treated as forged data.</summary>
         internal const double ImplausibleCostShare = 0.1;
         Prometheus.Counter profitableFound = Prometheus.Metrics.CreateCounter("sky_craft_profitable", "How many profitable items were found");
@@ -211,6 +212,7 @@ namespace Coflnet.Sky.Crafts.Services
 
         private async Task IterateAll(List<ItemData> craftable, CancellationToken stoppingToken)
         {
+            auctionQuoteFailures = 0;
             var options = new ParallelOptions()
             {
                 MaxDegreeOfParallelism = IteratedAll ? 1 : 3,
@@ -248,8 +250,7 @@ namespace Coflnet.Sky.Crafts.Services
                         Crafts.TryRemove(tag, out _);
                         return;
                     }
-                    Crafts[tag] = result;
-                    await skillService.AssignRequirements(item, result, Crafts);
+                    await PublishCraft(item, result);
                     if (result.CraftCost < result.SellPrice)
                     {
                         profitableFound.Inc();
@@ -274,7 +275,22 @@ namespace Coflnet.Sky.Crafts.Services
             await Task.Delay(TimeSpan.FromSeconds(10));
         }
 
-
+        internal async Task PublishCraft(ItemData item, ProfitableCraft result)
+        {
+            var tag = result.ItemId;
+            // Publish unit costs immediately, but do not suggest the recipe until unlocks are loaded.
+            Crafts.TryGetValue(tag, out var previous);
+            Crafts[tag] = result.WithPreviousRequirements(previous);
+            try
+            {
+                await skillService.AssignRequirements(item, result, Crafts);
+                Crafts[tag] = result;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Could not refresh recipe requirements for {Tag}", tag);
+            }
+        }
 
         private async Task TryAddmedianAndVolume(ProfitableCraft result, string tag)
         {
@@ -304,8 +320,7 @@ namespace Coflnet.Sky.Crafts.Services
                         }
                         result.Volume = prices.Volume;
                         result.Median = prices.Median;
-                        result.SellPrice = Math.Min(result.SellPrice, prices.Median * 11 / 10 + 100_000);
-                        result.SellPrice = Math.Min(result.SellPrice, result.CraftCost * (result.Volume +1)); // probably long time manipulated if several times larger than craft cost
+                        await ApplySalePrice(result);
                         logger.LogInformation("Updated price data for " + tag + " " + result.Volume + " " + result.Median);
                     }
                     else
@@ -319,6 +334,35 @@ namespace Coflnet.Sky.Crafts.Services
                     throw;
                 }
             }
+        }
+
+        internal async Task ApplySalePrice(ProfitableCraft result)
+        {
+            var ceiling = Math.Min(result.Median * 1.1 + 100_000, result.CraftCost * (result.Volume + 1));
+            // Sniper's clean estimate can itself be capped near craft cost. Check competing BINs
+            // for high-margin candidates only, keeping the bulk feed for the rest of the catalog.
+            const double verifyMargin = 10_000_000;
+            if (result.Type is null or "crafting" && result.Volume > 2 && ceiling - result.CraftCost > verifyMargin
+                && !result.Unobtainable && !BazaarItems.Contains(result.ItemId) && Volatile.Read(ref auctionQuoteFailures) < 3)
+            {
+                try
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    // Include newly listed competitors. Sell is already per unit and includes undercutting.
+                    var quote = await pricesApi.ApiItemPriceItemTagCurrentGetAsync(result.ItemId, 1, 0, cancellationToken: timeout.Token);
+                    Interlocked.Exchange(ref auctionQuoteFailures, 0);
+                    if (quote is { IsAh: true, Available: > 0, Sell: > 0 } && double.IsFinite(quote.Sell))
+                        result.SellPrice = quote.Sell;
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or Api.Client.Client.ApiException)
+                {
+                    // Avoid paying a timeout for every item during a market outage.
+                    if (ex is not Api.Client.Client.ApiException { ErrorCode: 404 })
+                        Interlocked.Increment(ref auctionQuoteFailures);
+                    logger.LogDebug(ex, "Keeping clean price for {Item} after auction quote failed", result.ItemId);
+                }
+            }
+            result.SellPrice = Math.Min(result.SellPrice, ceiling);
         }
 
         internal ItemData GetRecipe(string itemTag)

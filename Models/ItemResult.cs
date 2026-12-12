@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Coflnet.Sky.Crafts.Models
 {
@@ -26,6 +27,25 @@ namespace Coflnet.Sky.Crafts.Models
         [Newtonsoft.Json.JsonIgnore]
         public bool Unobtainable { get; set; }
         public DateTime LastUpdated { get; set; } = DateTime.UtcNow;
+
+        internal bool RequirementsPending { get; private set; }
+
+        internal ProfitableCraft WithPreviousRequirements(ProfitableCraft previous)
+        {
+            var snapshot = (ProfitableCraft)MemberwiseClone();
+            // Switching from buying to crafting an ingredient can add an unlock requirement.
+            static (string, long, string) Input(Ingredient i) => (i.ItemId, i.Count, i.Type);
+            snapshot.RequirementsPending = previous is not { RequirementsPending: false, Unobtainable: false, Ingredients: not null }
+                || Source != previous.Source || Type != previous.Type
+                || !Ingredients.Select(Input).SequenceEqual(previous.Ingredients.Select(Input));
+            if (!snapshot.RequirementsPending)
+            {
+                snapshot.ReqCollection = previous.ReqCollection;
+                snapshot.ReqSlayer = previous.ReqSlayer;
+                snapshot.ReqSkill = previous.ReqSkill;
+            }
+            return snapshot;
+        }
     }
 
     public class RequiredSkill
