@@ -1164,19 +1164,35 @@
   },
   {
     "name": "Scatha",
+    "baseRarity": "Common",
+    "hours": 1,
+    "cost": 50000,
+    "material": "GEMSTONE_MIXTURE",
+    "amount": 4
+  },
+  {
+    "name": "Scatha",
+    "baseRarity": "Uncommon",
+    "hours": 6,
+    "cost": 100000,
+    "material": "GEMSTONE_MIXTURE",
+    "amount": 8
+  },
+  {
+    "name": "Scatha",
     "baseRarity": "Rare",
-    "hours": 168,
-    "cost": 125000000,
-    "material": "ENCHANTED_HARD_STONE",
-    "amount": 64
+    "hours": 24,
+    "cost": 250000,
+    "material": "GEMSTONE_MIXTURE",
+    "amount": 16
   },
   {
     "name": "Scatha",
     "baseRarity": "Epic",
-    "hours": 336,
-    "cost": 250000000,
-    "material": "ENCHANTED_HARD_STONE",
-    "amount": 256
+    "hours": 168,
+    "cost": 500000,
+    "material": "GEMSTONE_MIXTURE",
+    "amount": 32
   },
   {
     "name": "Seal",
