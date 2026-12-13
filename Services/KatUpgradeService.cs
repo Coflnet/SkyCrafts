@@ -5,7 +5,6 @@ using System;
 using System.Threading.Tasks;
 using Coflnet.Sky.Crafts.Models;
 using Microsoft.Extensions.Configuration;
-using Coflnet.Sky.Api.Client.Api;
 using Newtonsoft.Json;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -18,22 +17,22 @@ namespace Coflnet.Sky.Crafts.Services
     {
         public List<KatUpgradeResult> Results = new();
         private IConfiguration config;
-        private AuctionsApi auctionsApi;
-        private PricesApi pricesApi;
+        private readonly Core.Services.HypixelItemService items;
+        private List<Models.KatUpgradeCost> current;
+        internal record ObservedPrice(string ItemTag, string BaseRarity, int Cost, Dictionary<string, int> Materials);
         private ILogger<KatUpgradeService> logger;
 
-        public KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService> logger)
+        public KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService> logger, Core.Services.HypixelItemService items = null)
         {
             this.config = config;
-            auctionsApi = new(config["API_BASE_URL"]);
-            pricesApi = new(config["API_BASE_URL"]);
+            this.items = items;
             this.logger = logger;
         }
 
         private static readonly HttpClient client = new();
         public async Task Update()
         {
-            var list = await GetKatUpgradeCosts();
+            var list = await RefreshPrices();
             logger.LogInformation("start updating kat list");
             var result = new List<KatUpgradeResult>();
             // List should be filled as fast as possible but not cleared after that
@@ -84,7 +83,7 @@ namespace Coflnet.Sky.Crafts.Services
         private static KatUpgradeResult SingleResult(Models.KatUpgradeCost item, Api.Client.Model.SaveAuction auction, Api.Client.Model.SaveAuction lbin, double materialCost)
         {
             var level = (float)int.Parse(Regex.Replace(auction.ItemName.Substring(0, 10), "[^0-9]", ""));
-            var upgradeCost = item.Cost * (1 - (level - 1) * 0.003);
+            var upgradeCost = item.Cost * (1 - level * 0.003);
             var profit = lbin.StartingBid - auction.StartingBid - upgradeCost - materialCost;
             return new KatUpgradeResult()
             {
@@ -129,10 +128,55 @@ namespace Coflnet.Sky.Crafts.Services
             return response;
         }
 
-        public async Task<IEnumerable<Models.KatUpgradeCost>> GetKatUpgradeCosts()
+        // Only the background updater calls PlayerState. Keep serving the last good snapshot during an outage.
+        private async Task<List<Models.KatUpgradeCost>> RefreshPrices()
         {
-            var path = $"Data/KatUpgrade.json";
-            return JsonConvert.DeserializeObject<IEnumerable<Models.KatUpgradeCost>>(await File.ReadAllTextAsync(path));
+            var recipes = await Packaged();
+            if (items == null || string.IsNullOrWhiteSpace(config["PLAYERSTATE_BASE_URL"]))
+                return recipes;
+            try
+            {
+                using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var json = await client.GetStringAsync($"{config["PLAYERSTATE_BASE_URL"].TrimEnd('/')}/MenuSample/kat", timeout.Token);
+                var prices = JsonConvert.DeserializeObject<List<ObservedPrice>>(json);
+                if (prices.Count > 0)
+                {
+                    var all = await items.GetItemsAsync().WaitAsync(timeout.Token);
+                    var tags = all.Where(i => !string.IsNullOrEmpty(i.Value.Name))
+                        .GroupBy(i => i.Value.Name).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single().Key);
+                    ApplyPrices(recipes, prices, tags);
+                }
+                return current = recipes;
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning(e, "Could not refresh verified Kat prices from PlayerState");
+                return current ?? recipes;
+            }
         }
+
+        internal static void ApplyPrices(List<Models.KatUpgradeCost> recipes, List<ObservedPrice> prices,
+            Dictionary<string, string> tags)
+        {
+            foreach (var price in prices)
+            {
+                var recipe = recipes.FirstOrDefault(r => r.ItemTag == price.ItemTag && r.BaseRarity.ToString() == price.BaseRarity);
+                if (recipe == null || price.Cost < 0 || price.Materials is not { Count: <= 4 }
+                    || (price.Cost == 0 && price.Materials.Count == 0)
+                    || price.Materials.Any(m => m.Value <= 0 || !tags.ContainsKey(m.Key)))
+                    continue;
+                var materials = price.Materials.Select(m => (tags[m.Key], m.Value)).ToArray();
+                recipe.Cost = price.Cost;
+                (recipe.Material, recipe.Amount) = materials.ElementAtOrDefault(0);
+                (recipe.Material2, recipe.Amount2) = materials.ElementAtOrDefault(1);
+                (recipe.Material3, recipe.Amount3) = materials.ElementAtOrDefault(2);
+                (recipe.Material4, recipe.Amount4) = materials.ElementAtOrDefault(3);
+            }
+        }
+
+        private static async Task<List<Models.KatUpgradeCost>> Packaged() =>
+            JsonConvert.DeserializeObject<List<Models.KatUpgradeCost>>(await File.ReadAllTextAsync("Data/KatUpgrade.json"));
+
+        public async Task<IEnumerable<Models.KatUpgradeCost>> GetKatUpgradeCosts() => current ?? await Packaged();
     }
 }

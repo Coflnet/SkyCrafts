@@ -58,6 +58,26 @@ public class KatUpgradeServiceTests
     }
 
     [Fact]
+    public void VerifiedPricesApplyOnlyToTheExactRecipeWithAllIngredientsResolved()
+    {
+        var step = new Coflnet.Sky.Crafts.Models.KatUpgradeCost
+            { Name = "Scatha", BaseRarity = Tier.RARE, Cost = 125_000_000, Material = "ENCHANTED_HARD_STONE", Amount = 64 };
+        var update = new KatUpgradeService.ObservedPrice("PET_SCATHA", "RARE", 250_000, new() { ["Gemstone Mixture"] = 16 });
+        var tags = new Dictionary<string, string> { ["Gemstone Mixture"] = "GEMSTONE_MIXTURE" };
+        KatUpgradeService.ApplyPrices([step], [update with { BaseRarity = "EPIC" }, update with { ItemTag = "PET_BAT" },
+            update with { Materials = new() { ["Gemstone Mixture"] = 16, ["Unknown"] = 1 } }], tags);
+        Assert.Equal(125_000_000, step.Cost);
+        Assert.Equal("ENCHANTED_HARD_STONE", step.Material);
+        KatUpgradeService.ApplyPrices([step], [update], tags);
+        Assert.Equal(250_000, step.Cost);
+        Assert.Equal("GEMSTONE_MIXTURE", step.Material);
+        Assert.Equal(16, step.Amount);
+        KatUpgradeService.ApplyPrices([step], [update with { Materials = new() }], tags);
+        Assert.Null(step.Material);
+        Assert.Equal(0, step.Amount);
+    }
+
+    [Fact]
     public async Task RawKatDataContainsCopperGolemEngineLadder()
     {
         var configuration = new ConfigurationBuilder()

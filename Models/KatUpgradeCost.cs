@@ -51,6 +51,6 @@ namespace Coflnet.Sky.Crafts.Models
         /// <summary>
         /// Coflnet Item tag for the Pet
         /// </summary>
-        public string ItemTag => "PET_" + Name.ToUpper();
+        public string ItemTag => "PET_" + Name.Replace(' ', '_').ToUpperInvariant();
     }
 }
