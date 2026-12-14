@@ -26,6 +26,7 @@ namespace SkyCrafts.Tests;
 
 public class KatReferenceMatchingTests
 {
+    private static int Today => (DateTime.UtcNow - new DateTime(2021, 9, 25)).Days;
     private readonly KatUpgradeCost crow = new() { Name = "Crow", BaseRarity = Tier.UNCOMMON, Cost = 100_000, Hours = 1 };
     private readonly IAsynchronousClient api = Substitute.For<IAsynchronousClient>();
     private readonly IPricesApi prices = Substitute.For<IPricesApi>();
@@ -39,27 +40,34 @@ public class KatReferenceMatchingTests
     public KatReferenceMatchingTests()
     {
         sniper.ApiSniperDumpItemIdGetAsync("PET_CROW", cancellationToken: Arg.Any<CancellationToken>()).Returns(dump);
-        api.GetAsync<List<SaveAuction>>("/api/auctions/tag/{itemTag}/active/bin", Arg.Any<RequestOptions>())
-            .Returns(call =>
-            {
-                var options = call.Arg<RequestOptions>();
-                var tag = options.PathParameters["itemTag"];
-                var rarity = options.QueryParameters["Rarity"].Single();
-                var matches = inputs.Where(p => p.Tag == tag && p.Tier.ToString() == rarity).ToList();
-                return new ApiResponse<List<SaveAuction>>(HttpStatusCode.OK, matches);
-            });
+        ActiveBinsRequest().Returns(call =>
+        {
+            var options = call.Arg<RequestOptions>();
+            var tag = options.PathParameters["itemTag"];
+            var rarity = options.QueryParameters["Rarity"].Single();
+            var matches = inputs.Where(p => p.Tag == tag && p.Tier.ToString() == rarity).ToList();
+            return new ApiResponse<List<SaveAuction>>(HttpStatusCode.OK, matches);
+        });
         service = new KatUpgradeService(new ConfigurationBuilder().Build(), logger,
             sniper: sniper, api: api, pricesApi: prices);
         controller = new KatController(NullLogger<KatController>.Instance, service);
     }
+
+    private Task<ApiResponse<List<SaveAuction>>> ActiveBinsRequest() =>
+        api.GetAsync<List<SaveAuction>>("/api/auctions/tag/{itemTag}/active/bin", Arg.Any<RequestOptions>(),
+            cancellationToken: Arg.Any<CancellationToken>());
 
     private static SaveAuction Pet(long exp, int level = 1, Tier tier = Tier.UNCOMMON) => new(
         uuid: Guid.NewGuid().ToString("N"), itemName: $"[Lvl {level}] Crow", tag: "PET_CROW",
         startingBid: 1_600_000, tier: tier, bin: true,
         flatNbt: new() { ["exp"] = exp.ToString(CultureInfo.InvariantCulture) });
 
-    private void Bins(string key, params ReferencePrice[] listings) =>
-        dump.Lookup[$" Any {key} 1"] = new(lbins: [.. listings]);
+    private void Bins(string key, params ReferencePrice[] listings)
+    {
+        foreach (var listing in listings)
+            listing.Day = Today;
+        dump.Lookup[$" Any {key} 1"] = new(price: listings.Max(l => l.Price), lbins: [.. listings]);
+    }
 
     private async Task<List<KatUpgradeResult>> Flips(SaveAuction input)
     {
@@ -123,10 +131,16 @@ public class KatReferenceMatchingTests
         Assert.False(flip.LowerExpReference);
     }
 
-    [Fact]
-    public async Task OnlyHigherBucketListing_DoesNotSetThePrice()
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ExpiredSameBucketOrHigherAlone_DoesNotSetThePrice(bool expired, bool higher)
     {
-        Bins("[exp, 1] RARE", new ReferencePrice(90, 50_000_000));
+        if (expired)
+            dump.Lookup[" Any [exp, 0] RARE 1"] = new(price: 12_000_000, lbins: [new(1, 12_000_000, Today - 1)]);
+        if (higher)
+            Bins("[exp, 1] RARE", new ReferencePrice(90, 9_000_000));
 
         Assert.Empty(await Flips(Pet(0)));
         var cost = Assert.Single(controller.GetAllKat());
@@ -134,6 +148,36 @@ public class KatReferenceMatchingTests
         Assert.Equal(0, cost.Profit);
         Assert.Equal(99_700, cost.UpgradeCost);
         Assert.False(cost.LowerExpReference);
+    }
+
+    [Theory]
+    [InlineData(2_000_000, -1)]
+    [InlineData(1, 0)]
+    [InlineData(0, 0)]
+    public void ExpiredOrPlaceholderBin_CannotCapPriceOrConfirmLowerFallback(long price, int dayOffset)
+    {
+        dump.Lookup[" Any [exp, 0] RARE 1"] = new(price: 5_000_000,
+            lbins: [new(1, price, Today + dayOffset), new(2, 5_000_000, Today)]);
+        var matcher = new KatReferenceMatcher(dump, Tier.RARE);
+
+        Assert.Null(matcher.Choose(Pet(1_000_000)));
+        Assert.Equal(5_000_000, matcher.Choose(Pet(0)).Price);
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0, null)]
+    [InlineData(0, 1, 0, null)]
+    [InlineData(-1, 2, -1, null)]
+    [InlineData(0, 2, 0, 9_000_000L)]
+    public void NoSoldMedian_RequiresTwoDistinctLiveBins(long median, long secondId, int dayOffset, long? expected)
+    {
+        var listings = new List<ReferencePrice> { new(1, 12_000_000, Today) };
+        if (secondId != 0)
+            listings.Add(new(secondId, 9_000_000, Today + dayOffset));
+        dump.Lookup[" Any [exp, 0] RARE 1"] = new(price: median, lbins: listings);
+        var choice = new KatReferenceMatcher(dump, Tier.RARE).Choose(Pet(0));
+
+        Assert.Equal(expected, choice?.Price);
     }
 
     [Fact]
@@ -199,7 +243,7 @@ public class KatReferenceMatchingTests
             {"lookup":{
               " Any [candyUsed, 0],[exp, 0] RARE 1":{"references":[{"auctionId":1,"price":3000000}],"lbins":[]},
               " Any [candyUsed, 0],[exp, 0.3] RARE 1":{
-                "lbins":[{"auctionId":72,"price":5000000,"day":0,"seller":0,"buyer":0,"sellTime":0}]}
+                "price":5000000,"lbins":[{"auctionId":72,"price":5000000,"day":32767,"seller":0,"buyer":0,"sellTime":0}]}
             }}
             """);
         var matcher = new KatReferenceMatcher(lookup, Tier.RARE);
@@ -214,12 +258,13 @@ public class KatReferenceMatchingTests
         var lookup = JsonConvert.DeserializeObject<PriceLookup>("""
             {"lookup":{" Any [exp, 0],[candyUsed, 0] RARE 1":{
               "price":99000000, "references":[{"auctionId":1,"price":3000000}],
-              "lbins":[{"auctionId":2,"price":5000000}]}}}
+              "lbins":[{"auctionId":2,"price":5000000,"day":32767}]}}}
             """);
         sniper.ApiSniperDumpItemIdGetAsync("PET_CROW", cancellationToken: Arg.Any<CancellationToken>()).Returns(lookup!);
         crow.Material = "ENCHANTED_FEATHER";
         crow.Amount = 4;
-        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material, 4).Returns(new CurrentPrice(buy: 40_000, available: 4));
+        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material, 4, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(new CurrentPrice(buy: 40_000, available: 4));
 
         var flip = Assert.Single(await Flips(Pet(0)));
 
@@ -231,7 +276,7 @@ public class KatReferenceMatchingTests
     [Fact]
     public async Task LevelOnePet_CapsLoneLiveBinAtSoldMedian()
     {
-        dump.Lookup[" Any [exp, 0] RARE 1"] = new(price: 3_000_000, lbins: [new(60, 12_000_000)]);
+        dump.Lookup[" Any [exp, 0] RARE 1"] = new(price: 3_000_000, lbins: [new(60, 12_000_000, Today)]);
 
         var flip = Assert.Single(await Flips(Pet(0)));
 
@@ -327,9 +372,7 @@ public class KatReferenceMatchingTests
     [Fact]
     public async Task ActiveBinsServerError_LogsAndKeepsUndiscountedRecipeCost()
     {
-        api.GetAsync<List<SaveAuction>>("/api/auctions/tag/{itemTag}/active/bin", Arg.Any<RequestOptions>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(new ApiResponse<List<SaveAuction>>(HttpStatusCode.InternalServerError, []));
+        ActiveBinsRequest().Returns(new ApiResponse<List<SaveAuction>>(HttpStatusCode.InternalServerError, []));
         crow.Material = "SKYBLOCK_COIN";
         crow.Amount = 500;
 
@@ -344,6 +387,103 @@ public class KatReferenceMatchingTests
         var error = Assert.Single(logger.ReceivedCalls(), c => c.GetArguments()[0] is LogLevel.Error);
         Assert.Equal(500, Assert.IsType<ApiException>(error.GetArguments()[3]).ErrorCode);
         Assert.Empty(sniper.ReceivedCalls());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MalformedActiveBins_LogsWarningAndKeepsCosts(bool partialResponse)
+    {
+        var response = new ApiResponse<List<SaveAuction>>(HttpStatusCode.OK, partialResponse ? [Pet(0)] : null!, "{broken")
+            { ErrorText = "Could not deserialize active BINs" };
+        ActiveBinsRequest().Returns(response);
+        crow.Material = "SKYBLOCK_COIN";
+        crow.Amount = 500;
+
+        await service.Update([crow]);
+
+        var cost = Assert.Single(controller.GetAllKat());
+        Assert.Null(cost.OriginAuction);
+        Assert.Null(cost.ReferenceAuction);
+        Assert.Equal(crow.Cost, cost.UpgradeCost);
+        Assert.Equal(500, cost.MaterialCost);
+        Assert.Equal(0, cost.Profit);
+        Assert.Empty(sniper.ReceivedCalls());
+        Assert.Contains(logger.ReceivedCalls(), c => c.GetArguments()[0] is LogLevel.Warning
+            && c.GetArguments()[2]?.ToString()?.Contains("unavailable") == true);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MissingMaterial_KeepsKnownCostsWithoutProfit(bool inputsAvailable)
+    {
+        if (!inputsAvailable)
+            ActiveBinsRequest().Returns(new ApiResponse<List<SaveAuction>>(HttpStatusCode.InternalServerError, []));
+        var input = Pet(0);
+        Bins("[exp, 0] RARE", new ReferencePrice(1, 5_000_000));
+        (crow.Material, crow.Amount) = ("SKYBLOCK_COIN", 500);
+        (crow.Material2, crow.Amount2) = ("MISSING_FEATHER", 1);
+        (crow.Material3, crow.Amount3) = ("ENCHANTED_FEATHER", 4);
+        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material2, 1, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<CurrentPrice>(new ApiException(500, "unavailable")));
+        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material3, 4, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(new CurrentPrice(buy: 40_000, available: 4));
+
+        Assert.Empty(await Flips(input));
+
+        var cost = Assert.Single(controller.GetAllKat());
+        Assert.Equal(inputsAvailable ? input.Uuid : null, cost.OriginAuction);
+        Assert.Equal(inputsAvailable ? 99_700 : crow.Cost, cost.UpgradeCost);
+        Assert.Equal(40_500, cost.MaterialCost);
+        Assert.Equal(0, cost.Profit);
+        Assert.Null(cost.ReferenceAuction);
+        Assert.Contains(logger.ReceivedCalls(), c => c.GetArguments()[0] is LogLevel.Warning
+            && c.GetArguments()[2]?.ToString()?.Contains(crow.Material2) == true);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SkyApiRequests_PassCancellationTokens(bool material)
+    {
+        (crow.Material, crow.Amount) = ("ENCHANTED_FEATHER", 4);
+        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material, 4, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(new CurrentPrice(buy: 40_000, available: 4));
+        await Flips(Pet(0));
+
+        var request = Assert.Single(material ? prices.ReceivedCalls() : api.ReceivedCalls());
+        Assert.True(Assert.IsType<CancellationToken>(request.GetArguments().Last()).CanBeCanceled);
+    }
+
+    [Fact]
+    public async Task SkyApiOutage_StopsLiveCallsKeepsCostsAndRetriesNextPass()
+    {
+        ActiveBinsRequest().Returns(Task.FromCanceled<ApiResponse<List<SaveAuction>>>(new CancellationToken(true)));
+        (crow.Material, crow.Amount) = ("SKYBLOCK_COIN", 500);
+        (crow.Material2, crow.Amount2) = ("ENCHANTED_FEATHER", 4);
+        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material2, 4, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(Task.FromCanceled<CurrentPrice>(new CancellationToken(true)));
+
+        await service.Update(Enumerable.Repeat(crow, 216)).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.InRange(api.ReceivedCalls().Count(), 1, 5);
+        Assert.InRange(prices.ReceivedCalls().Count(), 1, 5);
+        Assert.Empty(sniper.ReceivedCalls());
+        Assert.Equal(216, service.Results.Count);
+        Assert.All(service.Results, cost =>
+        {
+            Assert.Equal(500, cost.MaterialCost);
+            Assert.Equal(crow.Cost, cost.UpgradeCost);
+            Assert.Null(cost.ReferenceAuction);
+            Assert.Equal(0, cost.Profit);
+        });
+        Assert.Single(logger.ReceivedCalls(), c => c.GetArguments()[0] is LogLevel.Warning
+            && c.GetArguments()[2]?.ToString()?.Contains("Skipping") == true);
+
+        api.ClearReceivedCalls();
+        await service.Update([crow]);
+        Assert.Single(api.ReceivedCalls());
     }
 
     [Fact]
@@ -383,7 +523,8 @@ public class KatReferenceMatchingTests
         await disabled.Update([crow]);
         await disabled.Update([crow]);
 
-        Assert.Single(logger.ReceivedCalls(), c => c.GetArguments()[2]?.ToString()?.Contains("SNIPER_BASE_URL") == true);
+        var log = Assert.Single(logger.ReceivedCalls(), c => c.GetArguments()[2]?.ToString()?.Contains("SNIPER_BASE_URL") == true);
+        Assert.Equal(LogLevel.Warning, log.GetArguments()[0]);
         Assert.DoesNotContain(logger.ReceivedCalls(), c => c.GetArguments()[0] is LogLevel.Error);
         Assert.Null(Assert.Single(disabled.Results).ReferenceAuction);
     }
@@ -403,12 +544,18 @@ public class KatReferenceMatchingTests
     }
 
     [Fact]
-    public async Task RecipeWithoutInputListings_SkipsDumpAndHasNoEntry()
+    public async Task RecipeWithoutInputListings_SkipsDumpAndKeepsCosts()
     {
         Bins("[exp, 0] RARE", new ReferencePrice(1, 3_500_000));
         await service.Update([crow]);
-        Assert.Empty(controller.GetAllKat());
+        var cost = Assert.Single(controller.GetAllKat());
+        Assert.Null(cost.OriginAuction);
+        Assert.Null(cost.ReferenceAuction);
+        Assert.Equal(crow.Cost, cost.UpgradeCost);
+        Assert.Equal(0, cost.Profit);
         Assert.Empty(sniper.ReceivedCalls());
+        Assert.Contains(logger.ReceivedCalls(), c => c.GetArguments()[2]?.ToString()?.Contains("empty market") == true);
+        Assert.DoesNotContain(logger.ReceivedCalls(), c => c.GetArguments()[0] is LogLevel.Warning or LogLevel.Error);
     }
 
     [Fact]

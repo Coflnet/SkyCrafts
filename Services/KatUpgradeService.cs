@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -34,12 +35,16 @@ public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService>
         logger.LogInformation("start updating kat list");
         if (sniper == null && !loggedMissingSniper)
         {
-            logger.LogInformation("Kat flips disabled because SNIPER_BASE_URL is not configured");
+            logger.LogWarning("Kat flips disabled because SNIPER_BASE_URL is not configured");
             loggedMissingSniper = true;
         }
         var result = new List<KatUpgradeResult>();
         if (Results.Count == 0)
             Results = result;
+        // UpdaterService waits for Kat. Bound intermittent failures as well as a sustained outage.
+        var elapsed = Stopwatch.StartNew();
+        var failedRecipes = 0;
+        var skipLive = false;
         var attempted = 0;
         var anySucceeded = false;
         // Hold only one dump at a time, shared by every rarity of this pet in this pass.
@@ -47,7 +52,16 @@ public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService>
         {
             var dump = new Lazy<Task<PriceLookup>>(() => GetDump(pet.Key));
             foreach (var item in pet)
-                await CalculateKatFlips(result, item, dump);
+            {
+                if (!skipLive && (failedRecipes >= 5 || elapsed.Elapsed >= TimeSpan.FromMinutes(5)))
+                {
+                    logger.LogWarning("Skipping remaining live Kat requests. Consecutive recipes with SkyApi failures: {Failures}, elapsed: {Elapsed}",
+                        failedRecipes, elapsed.Elapsed);
+                    skipLive = true;
+                }
+                var success = await CalculateKatFlips(result, item, dump, skipLive);
+                failedRecipes = success ? 0 : failedRecipes + 1;
+            }
             if (!dump.IsValueCreated || sniper == null)
                 continue;
             attempted++;
@@ -76,31 +90,27 @@ public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService>
         }
     }
 
-    private async Task CalculateKatFlips(List<KatUpgradeResult> result, KatUpgradeCost item, Lazy<Task<PriceLookup>> dump)
+    private async Task<bool> CalculateKatFlips(List<KatUpgradeResult> result, KatUpgradeCost item,
+        Lazy<Task<PriceLookup>> dump, bool skipLive)
     {
+        var inputs = skipLive ? null : await GetActiveBins(item);
+        var (materialCost, complete) = await TotalMaterialCost(item, skipLive);
+        if (!skipLive)
+            await Task.Delay(100);
         try
         {
-            List<SaveAuction> inputs;
-            try
-            {
-                inputs = await GetActiveBins(item);
-            }
-            catch (ApiException e)
-            {
-                logger.LogError(e, "Could not load active Kat BINs for {Tag} {Rarity}", item.ItemTag, item.BaseRarity);
-                inputs = null;
-            }
-            if (inputs == null)
-                result.Add(SingleResult(item, null, await TotalMaterialCost(item)));
-            else if (inputs.Count > 0)
-                AddResults(result, item, inputs, await dump.Value, await TotalMaterialCost(item));
+            if (inputs is { Count: > 0 } && complete)
+                AddResults(result, item, inputs, await dump.Value, materialCost);
+            else
+                result.Add(SingleResult(item, inputs?.FirstOrDefault(), materialCost));
+            return inputs != null && complete;
         }
         catch (Exception e)
         {
-            logger.LogError(e, "Calculating Kat flip {Name} {Rarity}", item.Name, item.BaseRarity);
-            await Task.Delay(1000);
+            logger.LogWarning(e, "Kat valuation unavailable for {Tag} {Rarity}", item.ItemTag, item.BaseRarity);
+            result.Add(SingleResult(item, null, materialCost));
+            return false;
         }
-        await Task.Delay(100);
     }
 
     private static Tier NextRarity(Tier rarity) => rarity == Tier.LEGENDARY ? Tier.MYTHIC : rarity + 1;
@@ -148,36 +158,60 @@ public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService>
         options.PathParameters.Add("itemTag", item.ItemTag);
         options.QueryParameters.Add("Rarity", item.BaseRarity.ToString());
         await DelayForPublicApi();
-        var response = await api.GetAsync<List<SaveAuction>>("/api/auctions/tag/{itemTag}/active/bin", options);
-        if (Configuration.DefaultExceptionFactory("ApiAuctionsTagItemTagActiveBinGet", response) is { } error)
-            throw error;
-        return response.Data ?? [];
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var response = await api.GetAsync<List<SaveAuction>>("/api/auctions/tag/{itemTag}/active/bin", options,
+                cancellationToken: timeout.Token);
+            if (Configuration.DefaultExceptionFactory("ApiAuctionsTagItemTagActiveBinGet", response) is { } error)
+                throw error;
+            if (response.Data == null || !string.IsNullOrEmpty(response.ErrorText) || response.Data.Any(a => a?.ItemName == null))
+                throw new JsonException("Invalid active BIN payload");
+            if (response.Data.Count == 0)
+                logger.LogDebug("Kat active BINs for {Tag} {Rarity}: empty market", item.ItemTag, item.BaseRarity);
+            return response.Data;
+        }
+        catch (Exception e)
+        {
+            logger.Log(e is ApiException ? LogLevel.Error : LogLevel.Warning, e,
+                "Kat active BINs unavailable for {Tag} {Rarity}", item.ItemTag, item.BaseRarity);
+            return null;
+        }
     }
 
     private Task DelayForPublicApi() => config["API_BASE_URL"] == "https://sky.coflnet.com"
         ? Task.Delay(500) : Task.CompletedTask;
 
-    private async Task<double> MaterialCost(string itemTag, int count)
+    private async Task<(double Cost, bool Complete)> TotalMaterialCost(KatUpgradeCost item, bool skipLive)
     {
-        if (itemTag == null)
-            return 0;
-        if (itemTag == "SKYBLOCK_COIN")
-            return count;
-        await DelayForPublicApi();
-        var response = await pricesApi.ApiItemPriceItemTagCurrentGetAsync(itemTag, count);
-        return response.Available < count ? 20_000_000_000 : response.Buy;
-    }
-
-    private async Task<double> TotalMaterialCost(KatUpgradeCost item)
-    {
-        var materialCost = await MaterialCost(item.Material, item.Amount);
-        if (item.Material2 != null)
-            materialCost += await MaterialCost(item.Material2, item.Amount2);
-        if (item.Material3 != null)
-            materialCost += await MaterialCost(item.Material3, item.Amount3);
-        if (item.Material4 != null)
-            materialCost += await MaterialCost(item.Material4, item.Amount4);
-        return materialCost;
+        double cost = 0;
+        var complete = true;
+        foreach (var (tag, count) in new[] { (item.Material, item.Amount), (item.Material2, item.Amount2),
+            (item.Material3, item.Amount3), (item.Material4, item.Amount4) })
+        {
+            if (tag == "SKYBLOCK_COIN")
+            {
+                cost += count;
+                continue;
+            }
+            if (tag == null || skipLive)
+                continue;
+            try
+            {
+                await DelayForPublicApi();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var price = await pricesApi.ApiItemPriceItemTagCurrentGetAsync(tag, count, cancellationToken: timeout.Token);
+                if (price == null)
+                    throw new JsonException("Missing material price");
+                cost += price.Available < count ? 20_000_000_000 : price.Buy;
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning(e, "Kat material {Material} unavailable for {Tag} {Rarity}", tag, item.ItemTag, item.BaseRarity);
+                complete = false;
+            }
+        }
+        return (cost, complete);
     }
 
     /// <summary>The Kat discount: 0.3% per level of the input pet</summary>

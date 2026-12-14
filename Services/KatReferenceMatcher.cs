@@ -11,6 +11,7 @@ namespace Coflnet.Sky.Crafts.Services;
 
 internal class KatReferenceMatcher(PriceLookup dump, Tier target)
 {
+    // SkySniper bucket 0 spans all EXP below 1M for non-dragon pets, so matches can span many levels.
     private static readonly string[] Buckets = ["0", "0.3", "0.6", "1", "2", "3", "4", "5", "6", "7"];
     private readonly ILookup<int, Choice> listings = Listings(dump, target)
         .ToLookup(l => l.Bucket, l => l.Choice);
@@ -39,6 +40,8 @@ internal class KatReferenceMatcher(PriceLookup dump, Tier target)
     {
         const string modifier = @"\[[^,\[\]]+, [^\[\]]*\]";
         const string petKey = $@"^\S* \w+ (?:{modifier},)*\[exp, ([\d.]+)\](?:,{modifier})* (\w+) \d+\z";
+        // SkySniper's GetDay counts UTC days from September 25, 2021.
+        var today = (DateTime.UtcNow - new DateTime(2021, 9, 25)).Days;
         foreach (var (key, auctions) in dump?.Lookup ?? [])
         {
             if (auctions?.Lbins is not { Count: > 0 } || key.Contains("[skin, ")
@@ -48,8 +51,11 @@ internal class KatReferenceMatcher(PriceLookup dump, Tier target)
             var bucket = Array.IndexOf(Buckets, match.Groups[1].Value);
             if (bucket < 0 || match.Groups[2].Value != target.ToString())
                 continue;
+            var liveListings = auctions.Lbins.Where(l => l is { Price: > 1 } && l.Day >= today);
+            if (auctions.Price <= 0 && !liveListings.Select(l => l.AuctionId).Distinct().Skip(1).Any())
+                continue;
             var ceiling = auctions.Price > 0 ? auctions.Price : long.MaxValue;
-            foreach (var listing in auctions.Lbins)
+            foreach (var listing in liveListings)
                 yield return (bucket, new(listing, Math.Min(listing.Price, ceiling)));
         }
     }
