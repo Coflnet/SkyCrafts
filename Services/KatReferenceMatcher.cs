@@ -52,15 +52,15 @@ internal class KatReferenceMatcher(PriceLookup dump, Tier target)
             if (bucket < 0 || match.Groups[2].Value != target.ToString())
                 continue;
             var liveListings = auctions.Lbins.Where(l => l is { Price: > 1 } && l.Day >= today);
-            if (auctions.Price <= 0 && !liveListings.Select(l => l.AuctionId).Distinct().Skip(1).Any())
-                continue;
+            // A lone BIN can cap another valuation even when it cannot establish one.
+            var supported = auctions.Price > 0 || liveListings.Select(l => l.AuctionId).Distinct().Skip(1).Any();
             var ceiling = auctions.Price > 0 ? auctions.Price : long.MaxValue;
             foreach (var listing in liveListings)
-                yield return (bucket, new(listing, Math.Min(listing.Price, ceiling)));
+                yield return (bucket, new(listing, Math.Min(listing.Price, ceiling), supported));
         }
     }
 
-    internal record Choice(ReferencePrice Listing, long Price, bool LowerExp = false);
+    internal record Choice(ReferencePrice Listing, long Price, bool Supported, bool LowerExp = false);
 
     internal Choice Choose(SaveAuction input)
     {
@@ -68,12 +68,13 @@ internal class KatReferenceMatcher(PriceLookup dump, Tier target)
             return null;
         var bucket = Array.IndexOf(Buckets, Bucket(exp, input.Tag, target));
         // Scanning upwards keeps the closest listing on ties. Overflow EXP is equivalent only at level 100.
-        var best = Enumerable.Range(bucket, Buckets.Length - bucket).SelectMany(i => listings[i]).MinBy(l => l.Price);
+        var candidates = Enumerable.Range(bucket, Buckets.Length - bucket).SelectMany(i => listings[i]);
+        var best = candidates.MinBy(l => l.Price);
         var maxed = !IsDragon(input.Tag) && exp >= MaxLevelExp(target);
-        if (best != null && (listings.Contains(bucket) || maxed))
+        if ((maxed ? candidates : listings[bucket]).Any(l => l.Supported))
             return best;
 
-        var lower = listings[bucket - 1];
+        var lower = listings[bucket - 1].Where(l => l.Supported);
         if (!lower.Select(l => l.Listing.AuctionId).Distinct().Skip(1).Any())
             return null;
         var fallback = lower.MinBy(l => l.Price);

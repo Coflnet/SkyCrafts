@@ -37,6 +37,23 @@ public class KatUpgradeServiceTests
         Assert.Equal(8, upgrade.Amount);
     }
 
+    [Theory]
+    [InlineData("PET_ENDERMITE", Tier.COMMON, "ENDER_STONE", 512)]
+    [InlineData("PET_SHEEP", Tier.COMMON, "MUTTON", 512)]
+    [InlineData("PET_SHEEP", Tier.UNCOMMON, "ENCHANTED_MUTTON", 8)]
+    [InlineData("PET_SHEEP", Tier.RARE, "ENCHANTED_MUTTON", 16)]
+    [InlineData("PET_SHEEP", Tier.EPIC, "ENCHANTED_MUTTON", 32)]
+    public async Task RawKatDataReturnsCorrectMaterial(string petTag, Tier baseRarity, string material, int amount)
+    {
+        var service = new KatUpgradeService(new ConfigurationBuilder().Build(), NullLogger<KatUpgradeService>.Instance);
+        var controller = new KatController(NullLogger<KatController>.Instance, service);
+
+        var upgrade = Assert.Single(await controller.GetUpgradeData(), item => item.ItemTag == petTag && item.BaseRarity == baseRarity);
+
+        Assert.Equal(material, upgrade.Material);
+        Assert.Equal(amount, upgrade.Amount);
+    }
+
     [Fact]
     public async Task RawKatDataReturnsScathaBaseCosts()
     {

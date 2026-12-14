@@ -398,7 +398,7 @@
     "baseRarity": "Common",
     "hours": 0.0833,
     "cost": 5000,
-    "material": "END_STONE",
+    "material": "ENDER_STONE",
     "amount": 512
   },
   {
@@ -1223,7 +1223,7 @@
     "baseRarity": "Common",
     "hours": 0.0833,
     "cost": 5000,
-    "material": "RAW_MUTTON",
+    "material": "MUTTON",
     "amount": 512,
     "material2": "WOOL",
     "amount2": 512
@@ -1233,7 +1233,7 @@
     "baseRarity": "Uncommon",
     "hours": 0.1667,
     "cost": 10000,
-    "material": "MUTTON",
+    "material": "ENCHANTED_MUTTON",
     "amount": 8,
     "material2": "ENCHANTED_WOOL",
     "amount2": 8
@@ -1243,7 +1243,7 @@
     "baseRarity": "Rare",
     "hours": 0.25,
     "cost": 25000,
-    "material": "MUTTON",
+    "material": "ENCHANTED_MUTTON",
     "amount": 16,
     "material2": "ENCHANTED_WOOL",
     "amount2": 16
@@ -1253,7 +1253,7 @@
     "baseRarity": "Epic",
     "hours": 0.5,
     "cost": 50000,
-    "material": "MUTTON",
+    "material": "ENCHANTED_MUTTON",
     "amount": 32,
     "material2": "ENCHANTED_WOOL",
     "amount2": 32

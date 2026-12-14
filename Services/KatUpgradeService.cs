@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -93,48 +94,54 @@ public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService>
     private async Task<bool> CalculateKatFlips(List<KatUpgradeResult> result, KatUpgradeCost item,
         Lazy<Task<PriceLookup>> dump, bool skipLive)
     {
-        var inputs = skipLive ? null : await GetActiveBins(item);
-        var (materialCost, complete) = await TotalMaterialCost(item, skipLive);
+        var inputs = skipLive ? [] : await GetActiveBins(item);
+        var (materialCost, priceRequestFailed) = await TotalMaterialCost(item, skipLive);
         if (!skipLive)
             await Task.Delay(100);
-        try
+        if (materialCost is double liveCost && inputs is { Count: > 0 })
         {
-            if (inputs is { Count: > 0 } && complete)
-                AddResults(result, item, inputs, await dump.Value, materialCost);
-            else
-                result.Add(SingleResult(item, inputs?.FirstOrDefault(), materialCost));
-            return inputs != null && complete;
+            AddResults(result, item, inputs, await dump.Value, liveCost);
+            return true;
         }
-        catch (Exception e)
-        {
-            logger.LogWarning(e, "Kat valuation unavailable for {Tag} {Rarity}", item.ItemTag, item.BaseRarity);
-            result.Add(SingleResult(item, null, materialCost));
-            return false;
-        }
+
+        // PlayerState may have changed the ingredients since the last pass. Never quote a flip on stale costs.
+        materialCost ??= Results.FirstOrDefault(r => r.CoreData.Name == item.Name && r.CoreData.BaseRarity == item.BaseRarity
+            && Materials(r.CoreData).SequenceEqual(Materials(item)))?.MaterialCost;
+        if (materialCost is double cost)
+            result.Add(SingleResult(item, inputs?.FirstOrDefault() ?? default, cost));
+        return inputs != null && !priceRequestFailed;
     }
 
     private static Tier NextRarity(Tier rarity) => rarity == Tier.LEGENDARY ? Tier.MYTHIC : rarity + 1;
 
-    private static void AddResults(List<KatUpgradeResult> result, KatUpgradeCost item,
-        List<SaveAuction> inputs, PriceLookup dump, double materialCost)
+    private void AddResults(List<KatUpgradeResult> result, KatUpgradeCost item,
+        List<(SaveAuction Auction, int Level)> inputs, PriceLookup dump, double materialCost)
     {
         var matcher = new KatReferenceMatcher(dump, NextRarity(item.BaseRarity));
         var before = result.Count;
         foreach (var input in inputs)
         {
-            var choice = matcher.Choose(input);
-            if (choice != null)
-                result.Add(SingleResult(item, input, materialCost, choice));
+            try
+            {
+                var choice = matcher.Choose(input.Auction);
+                if (choice != null)
+                    result.Add(SingleResult(item, input, materialCost, choice));
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning(e, "Skipping invalid Kat auction {Auction}", input.Auction.Uuid);
+            }
         }
         // /Kat/all also supplies recipe costs to FlipTracker and BackendForFrontend.
         if (result.Count == before)
             result.Add(SingleResult(item, inputs[0], materialCost));
     }
 
-    private static KatUpgradeResult SingleResult(KatUpgradeCost item, SaveAuction input, double materialCost,
+    private static KatUpgradeResult SingleResult(KatUpgradeCost item, (SaveAuction Auction, int Level) pet, double materialCost,
         KatReferenceMatcher.Choice choice = null)
     {
-        var upgradeCost = input == null ? item.Cost : UpgradeCost(item, input);
+        var (input, level) = pet;
+        var upgradeCost = item.Cost * (1 - level * 0.003);
         return new()
         {
             OriginAuction = input?.Uuid,
@@ -151,7 +158,10 @@ public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService>
         };
     }
 
-    private async Task<List<SaveAuction>> GetActiveBins(KatUpgradeCost item)
+    private static bool IsDependencyFailure(Exception e) =>
+        e is ApiException or HttpRequestException or OperationCanceledException or TimeoutException;
+
+    private async Task<List<(SaveAuction Auction, int Level)>> GetActiveBins(KatUpgradeCost item)
     {
         // AuctionsApi.ApiAuctionsTagItemTagActiveBinGetAsync discards its query dictionary in 0.8.1.
         var options = new RequestOptions();
@@ -165,37 +175,46 @@ public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService>
                 cancellationToken: timeout.Token);
             if (Configuration.DefaultExceptionFactory("ApiAuctionsTagItemTagActiveBinGet", response) is { } error)
                 throw error;
-            if (response.Data == null || !string.IsNullOrEmpty(response.ErrorText) || response.Data.Any(a => a?.ItemName == null))
+            if (response.Data == null || !string.IsNullOrEmpty(response.ErrorText))
                 throw new JsonException("Invalid active BIN payload");
             if (response.Data.Count == 0)
                 logger.LogDebug("Kat active BINs for {Tag} {Rarity}: empty market", item.ItemTag, item.BaseRarity);
-            return response.Data;
+            return response.Data.Select(a => (Auction: a, Level: PetLevel(a))).Where(p => p.Level > 0).ToList();
         }
         catch (Exception e)
         {
             logger.Log(e is ApiException ? LogLevel.Error : LogLevel.Warning, e,
                 "Kat active BINs unavailable for {Tag} {Rarity}", item.ItemTag, item.BaseRarity);
-            return null;
+            return IsDependencyFailure(e) ? null : [];
         }
+    }
+
+    private static int PetLevel(SaveAuction auction)
+    {
+        var match = Regex.Match(auction?.ItemName ?? "", @"^\[Lvl ([0-9]{1,3})\] \S");
+        return int.TryParse(match.Groups[1].Value, out var level) ? level : 0;
     }
 
     private Task DelayForPublicApi() => config["API_BASE_URL"] == "https://sky.coflnet.com"
         ? Task.Delay(500) : Task.CompletedTask;
 
-    private async Task<(double Cost, bool Complete)> TotalMaterialCost(KatUpgradeCost item, bool skipLive)
+    private static (string Tag, int Count)[] Materials(KatUpgradeCost item) =>
+        [(item.Material, item.Amount), (item.Material2, item.Amount2), (item.Material3, item.Amount3), (item.Material4, item.Amount4)];
+
+    private async Task<(double? Cost, bool Failed)> TotalMaterialCost(KatUpgradeCost item, bool skipLive)
     {
         double cost = 0;
-        var complete = true;
-        foreach (var (tag, count) in new[] { (item.Material, item.Amount), (item.Material2, item.Amount2),
-            (item.Material3, item.Amount3), (item.Material4, item.Amount4) })
+        foreach (var (tag, count) in Materials(item))
         {
             if (tag == "SKYBLOCK_COIN")
             {
                 cost += count;
                 continue;
             }
-            if (tag == null || skipLive)
+            if (tag == null)
                 continue;
+            if (skipLive)
+                return (null, false);
             try
             {
                 await DelayForPublicApi();
@@ -208,17 +227,10 @@ public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService>
             catch (Exception e)
             {
                 logger.LogWarning(e, "Kat material {Material} unavailable for {Tag} {Rarity}", tag, item.ItemTag, item.BaseRarity);
-                complete = false;
+                return (null, IsDependencyFailure(e));
             }
         }
-        return (cost, complete);
-    }
-
-    /// <summary>The Kat discount: 0.3% per level of the input pet</summary>
-    private static double UpgradeCost(KatUpgradeCost item, SaveAuction auction)
-    {
-        var level = (float)int.Parse(Regex.Replace(auction.ItemName.Substring(0, 10), "[^0-9]", ""));
-        return item.Cost * (1 - level * 0.003);
+        return (cost, false);
     }
 
     // Only the background updater calls PlayerState. Keep serving the last good snapshot during an outage.

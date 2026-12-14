@@ -197,6 +197,34 @@ public class KatReferenceMatchingTests
     }
 
     [Theory]
+    [InlineData("0")]
+    [InlineData("0.3")]
+    public async Task LoneLiveBinWithoutMedian_CapsEstablishedPrice(string bucket)
+    {
+        dump.Lookup[" Any [exp, 0] RARE 1"] = new(price: 2_500_000, lbins: [new(1, 3_000_000, Today)]);
+        dump.Lookup[$" Any [exp, {bucket}],[candyUsed, 0] RARE 1"] = new(lbins: [new(2, 1_500_000, Today)]);
+
+        Assert.Empty(await Flips(Pet(0)));
+        var result = Assert.Single(controller.GetAllKat());
+        Assert.Equal(-199_700, result.Profit);
+        Assert.Equal(2, Coflnet.Sky.Core.AuctionService.Instance.GetId(result.ReferenceAuction));
+    }
+
+    [Fact]
+    public void LoneLiveBinWithoutMedian_CapsLowerFallbackWithoutEstablishingPrice()
+    {
+        dump.Lookup[" Any [exp, 0.3] RARE 1"] = new(lbins: [new(1, 2_000_000, Today)]);
+        Bins("[exp, 1] RARE", new ReferencePrice(2, 4_000_000));
+        var input = Pet(1_000_000);
+        Assert.Null(new KatReferenceMatcher(dump, Tier.RARE).Choose(input));
+
+        Bins("[exp, 0] RARE", new ReferencePrice(3, 3_000_000), new ReferencePrice(4, 3_500_000));
+        var choice = new KatReferenceMatcher(dump, Tier.RARE).Choose(input);
+        Assert.True(choice.LowerExp);
+        Assert.Equal(2_000_000, choice.Price);
+    }
+
+    [Theory]
     [InlineData(1L)]
     [InlineData(0x123456789abcdefL)]
     [InlineData(long.MinValue)]
@@ -416,30 +444,39 @@ public class KatReferenceMatchingTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task MissingMaterial_KeepsKnownCostsWithoutProfit(bool inputsAvailable)
+    public async Task MissingMaterial_OnlyPublishesPreviousCompleteCost(bool previousPass)
     {
-        if (!inputsAvailable)
-            ActiveBinsRequest().Returns(new ApiResponse<List<SaveAuction>>(HttpStatusCode.InternalServerError, []));
-        var input = Pet(0);
+        inputs.Add(Pet(0));
         Bins("[exp, 0] RARE", new ReferencePrice(1, 5_000_000));
         (crow.Material, crow.Amount) = ("SKYBLOCK_COIN", 500);
-        (crow.Material2, crow.Amount2) = ("MISSING_FEATHER", 1);
-        (crow.Material3, crow.Amount3) = ("ENCHANTED_FEATHER", 4);
-        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material2, 1, cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<CurrentPrice>(new ApiException(500, "unavailable")));
-        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material3, 4, cancellationToken: Arg.Any<CancellationToken>())
+        (crow.Material2, crow.Amount2) = ("ENCHANTED_FEATHER", 4);
+        (crow.Material3, crow.Amount3) = ("FEATHER", 1);
+        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material2, 4, cancellationToken: Arg.Any<CancellationToken>())
             .Returns(new CurrentPrice(buy: 40_000, available: 4));
+        if (previousPass)
+        {
+            prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material3, 1, cancellationToken: Arg.Any<CancellationToken>())
+                .Returns(new CurrentPrice(buy: 800, available: 1));
+            await service.Update([crow]);
+            Assert.Single(controller.GetProfitableKat());
+        }
+        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material3, 1, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<CurrentPrice>(new ApiException(500, "unavailable")));
 
-        Assert.Empty(await Flips(input));
+        await service.Update([crow]);
 
+        Assert.Empty(controller.GetProfitableKat());
+        Assert.Contains(logger.ReceivedCalls(), c => c.GetArguments()[0] is LogLevel.Warning
+            && c.GetArguments()[2]?.ToString()?.Contains(crow.Material3) == true);
+        if (!previousPass)
+        {
+            Assert.Empty(controller.GetAllKat());
+            return;
+        }
         var cost = Assert.Single(controller.GetAllKat());
-        Assert.Equal(inputsAvailable ? input.Uuid : null, cost.OriginAuction);
-        Assert.Equal(inputsAvailable ? 99_700 : crow.Cost, cost.UpgradeCost);
-        Assert.Equal(40_500, cost.MaterialCost);
+        Assert.Equal(41_300, cost.MaterialCost);
         Assert.Equal(0, cost.Profit);
         Assert.Null(cost.ReferenceAuction);
-        Assert.Contains(logger.ReceivedCalls(), c => c.GetArguments()[0] is LogLevel.Warning
-            && c.GetArguments()[2]?.ToString()?.Contains(crow.Material2) == true);
     }
 
     [Theory]
@@ -459,21 +496,30 @@ public class KatReferenceMatchingTests
     [Fact]
     public async Task SkyApiOutage_StopsLiveCallsKeepsCostsAndRetriesNextPass()
     {
-        ActiveBinsRequest().Returns(Task.FromCanceled<ApiResponse<List<SaveAuction>>>(new CancellationToken(true)));
         (crow.Material, crow.Amount) = ("SKYBLOCK_COIN", 500);
         (crow.Material2, crow.Amount2) = ("ENCHANTED_FEATHER", 4);
         prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material2, 4, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(new CurrentPrice(buy: 40_000, available: 4));
+        await service.Update([crow]);
+        api.ClearReceivedCalls();
+        prices.ClearReceivedCalls();
+        ActiveBinsRequest().Returns(Task.FromCanceled<ApiResponse<List<SaveAuction>>>(new CancellationToken(true)));
+        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material2, 4, cancellationToken: Arg.Any<CancellationToken>())
             .Returns(Task.FromCanceled<CurrentPrice>(new CancellationToken(true)));
 
-        await service.Update(Enumerable.Repeat(crow, 216)).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var changed = new KatUpgradeCost { Name = "Crow", BaseRarity = crow.BaseRarity, Material = crow.Material2, Amount = 8 };
+        var coins = new KatUpgradeCost { Name = "Bee", Material = "SKYBLOCK_COIN", Amount = 700 };
+        await service.Update([.. Enumerable.Repeat(crow, 216), changed, coins])
+            .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         Assert.InRange(api.ReceivedCalls().Count(), 1, 5);
         Assert.InRange(prices.ReceivedCalls().Count(), 1, 5);
         Assert.Empty(sniper.ReceivedCalls());
-        Assert.Equal(216, service.Results.Count);
-        Assert.All(service.Results, cost =>
+        Assert.Equal(217, service.Results.Count);
+        Assert.Equal(700, service.Results.Last().MaterialCost);
+        Assert.All(service.Results.Take(216), cost =>
         {
-            Assert.Equal(500, cost.MaterialCost);
+            Assert.Equal(40_500, cost.MaterialCost);
             Assert.Equal(crow.Cost, cost.UpgradeCost);
             Assert.Null(cost.ReferenceAuction);
             Assert.Equal(0, cost.Profit);
@@ -484,6 +530,61 @@ public class KatReferenceMatchingTests
         api.ClearReceivedCalls();
         await service.Update([crow]);
         Assert.Single(api.ReceivedCalls());
+    }
+
+    [Theory]
+    [InlineData("Crow", true)]
+    [InlineData("Crow", false)]
+    [InlineData(null, false)]
+    [InlineData("Missing level", true)]
+    public async Task MalformedAuction_KeepsOnlyValidFlip(string? name, bool malformedFirst)
+    {
+        var bad = Pet(0);
+        bad.ItemName = name!;
+        var good = Pet(0);
+        inputs.AddRange(malformedFirst ? [bad, good] : [good, bad]);
+        Bins("[exp, 0] RARE", new ReferencePrice(1, 5_000_000));
+
+        await service.Update([crow]);
+
+        var flip = Assert.Single(controller.GetAllKat());
+        Assert.Equal(good.Uuid, flip.OriginAuction);
+        Assert.True(flip.Profit > 0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MalformedBins_DoNotTripSkyApiCutoff(bool invalidPayload)
+    {
+        var bad = Pet(0);
+        bad.ItemName = "Crow";
+        var malformed = new ApiResponse<List<SaveAuction>>(HttpStatusCode.OK, [bad]);
+        if (invalidPayload)
+            malformed.ErrorText = "Could not deserialize active BINs";
+        var valid = new ApiResponse<List<SaveAuction>>(HttpStatusCode.OK, [Pet(0)]);
+        ActiveBinsRequest().Returns(malformed, malformed, malformed, malformed, malformed, valid);
+        Bins("[exp, 0] RARE", new ReferencePrice(1, 5_000_000));
+
+        await service.Update(Enumerable.Repeat(crow, 7));
+
+        Assert.Equal(7, api.ReceivedCalls().Count());
+        Assert.Equal(2, controller.GetProfitableKat().Count());
+        Assert.Equal(7, controller.GetAllKat().Count());
+    }
+
+    [Fact]
+    public async Task MissingMaterialPrice_DoesNotTripSkyApiCutoff()
+    {
+        (crow.Material, crow.Amount) = ("FEATHER", 1);
+        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material, 1, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((CurrentPrice)null!);
+        var bee = new KatUpgradeCost { Name = "Bee", Cost = 500 };
+
+        await service.Update([.. Enumerable.Repeat(crow, 5), bee]);
+
+        Assert.Equal(6, api.ReceivedCalls().Count());
+        Assert.Equal(bee, Assert.Single(controller.GetAllKat()).CoreData);
     }
 
     [Fact]
