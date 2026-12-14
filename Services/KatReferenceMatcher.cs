@@ -74,8 +74,8 @@ internal class KatReferenceMatcher(PriceLookup dump, Tier target)
         if ((maxed ? candidates : listings[bucket]).Any(l => l.Supported))
             return best;
 
-        var lower = listings[bucket - 1].Where(l => l.Supported);
-        if (!lower.Select(l => l.Listing.AuctionId).Distinct().Skip(1).Any())
+        var lower = listings[bucket - 1];
+        if (!lower.Where(l => l.Supported).Select(l => l.Listing.AuctionId).Distinct().Skip(1).Any())
             return null;
         var fallback = lower.MinBy(l => l.Price);
         return (best?.Price < fallback.Price ? best : fallback) with { LowerExp = true };

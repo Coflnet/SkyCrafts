@@ -167,6 +167,7 @@ public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService>
         var options = new RequestOptions();
         options.PathParameters.Add("itemTag", item.ItemTag);
         options.QueryParameters.Add("Rarity", item.BaseRarity.ToString());
+        options.QueryParameters.Add("PetItem", "NOT_TIER_BOOST");
         await DelayForPublicApi();
         try
         {
@@ -179,7 +180,9 @@ public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService>
                 throw new JsonException("Invalid active BIN payload");
             if (response.Data.Count == 0)
                 logger.LogDebug("Kat active BINs for {Tag} {Rarity}: empty market", item.ItemTag, item.BaseRarity);
-            return response.Data.Select(a => (Auction: a, Level: PetLevel(a))).Where(p => p.Level > 0).ToList();
+            // Kat rejects pets holding a Tier Boost. https://hypixelskyblock.minecraft.wiki/w/Kat#History
+            return response.Data.Where(a => a?.FlatNbt?.GetValueOrDefault("heldItem") != "PET_ITEM_TIER_BOOST")
+                .Select(a => (Auction: a, Level: PetLevel(a))).Where(p => p.Level > 0).ToList();
         }
         catch (Exception e)
         {
@@ -222,7 +225,9 @@ public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService>
                 var price = await pricesApi.ApiItemPriceItemTagCurrentGetAsync(tag, count, cancellationToken: timeout.Token);
                 if (price == null)
                     throw new JsonException("Missing material price");
-                cost += price.Available < count ? 20_000_000_000 : price.Buy;
+                if (price.Available < count)
+                    return (null, false);
+                cost += price.Buy;
             }
             catch (Exception e)
             {

@@ -264,6 +264,19 @@ public class KatReferenceMatchingTests
     }
 
     [Fact]
+    public async Task TierBoostInput_IsExcludedFromQueryAndResults()
+    {
+        var boosted = Pet(3_000_000, 75);
+        boosted.FlatNbt["heldItem"] = "PET_ITEM_TIER_BOOST";
+        Bins("[exp, 0.6] RARE", new ReferencePrice(1, 4_000_000));
+
+        Assert.Empty(await Flips(boosted));
+        Assert.Null(Assert.Single(controller.GetAllKat()).OriginAuction);
+        var options = Assert.IsType<RequestOptions>(Assert.Single(api.ReceivedCalls()).GetArguments()[1]);
+        Assert.Equal("NOT_TIER_BOOST", Assert.Single(options.QueryParameters["PetItem"]));
+    }
+
+    [Fact]
     public void SniperDump_ParsesRealAuctionKeyAndMatchesOnlyLiveBucket()
     {
         // SkySniper/Startup.cs:40-43 and Models/AuctionKey.cs:357-359. Empty enchants leave a leading space.
@@ -363,6 +376,21 @@ public class KatReferenceMatchingTests
         Assert.Empty(await Flips(Pet(3_000_000, 75)));
     }
 
+    [Fact]
+    public async Task LowerExpFallback_IsCappedByCheaperLoneBinInLowerBucket()
+    {
+        dump.Lookup[" Any [exp, 0.3] RARE 1"] = new(lbins: [new(1, 3_000_000, Today), new(2, 3_500_000, Today)]);
+        dump.Lookup[" Any [exp, 0.3],[candyUsed, 0] RARE 1"] = new(lbins: [new(3, 1_500_000, Today)]);
+
+        var flips = await Flips(Pet(3_000_000, 75));
+
+        var result = Assert.Single(controller.GetAllKat());
+        Assert.Equal(-177_500, result.Profit, 6);
+        Assert.True(result.LowerExpReference);
+        Assert.Equal(3, Coflnet.Sky.Core.AuctionService.Instance.GetId(result.ReferenceAuction));
+        Assert.Empty(flips);
+    }
+
     [Theory]
     [InlineData(4_000_000, 90, 4_000_000)]
     [InlineData(9_000_000, 71, 7_000_000)]
@@ -439,6 +467,32 @@ public class KatReferenceMatchingTests
         Assert.Empty(sniper.ReceivedCalls());
         Assert.Contains(logger.ReceivedCalls(), c => c.GetArguments()[0] is LogLevel.Warning
             && c.GetArguments()[2]?.ToString()?.Contains("unavailable") == true);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InsufficientStockThenFailedLookup_OnlyKeepsCompleteCost(bool previousPass)
+    {
+        (crow.Material, crow.Amount) = ("FEATHER", 4);
+        if (previousPass)
+        {
+            prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material, 4, cancellationToken: Arg.Any<CancellationToken>())
+                .Returns(new CurrentPrice(buy: 10_000, available: 4));
+            await service.Update([crow]);
+            Assert.Equal(10_000, Assert.Single(controller.GetAllKat()).MaterialCost);
+        }
+        prices.ApiItemPriceItemTagCurrentGetAsync(crow.Material, 4, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new CurrentPrice(buy: 7_500, available: 3)),
+                Task.FromException<CurrentPrice>(new ApiException(500, "unavailable")));
+
+        await service.Update([crow]);
+        var afterShortage = controller.GetAllKat().SingleOrDefault()?.MaterialCost;
+        await service.Update([crow]);
+        var afterFailure = controller.GetAllKat().SingleOrDefault()?.MaterialCost;
+
+        double? expected = previousPass ? 10_000 : null;
+        Assert.Equal((expected, expected), (afterShortage, afterFailure));
     }
 
     [Theory]
