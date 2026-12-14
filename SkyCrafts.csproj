@@ -28,6 +28,7 @@
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="Coflnet.Core" Version="0.7.9" />
     <PackageReference Include="Coflnet.Sky.Api.Client" Version="0.8.1" />
+    <PackageReference Include="Coflnet.Sky.Sniper.Client" Version="0.14.0" />
     <PackageReference Include="Coflnet.Sky.Bazaar.Client" Version="0.11.0" />
     <PackageReference Include="Coflnet.Sky.Bazaar.Flipper.Client" Version="0.11.0" />
     <PackageReference Include="Coflnet.Sky.PlayerState.Client" Version="0.24.0" />

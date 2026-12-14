@@ -1,292 +1,242 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Net.Http;
-using System;
-using System.Threading.Tasks;
-using Coflnet.Sky.Crafts.Models;
-using Microsoft.Extensions.Configuration;
-using Newtonsoft.Json;
 using System.Linq;
 using System.Text.RegularExpressions;
-using Microsoft.Extensions.Logging;
+using System.Threading;
+using System.Threading.Tasks;
+using Coflnet.Sky.Api.Client.Api;
+using Coflnet.Sky.Api.Client.Client;
 using Coflnet.Sky.Api.Client.Model;
+using Coflnet.Sky.Sniper.Client.Api;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
+using KatUpgradeCost = Coflnet.Sky.Crafts.Models.KatUpgradeCost;
+using KatUpgradeResult = Coflnet.Sky.Crafts.Models.KatUpgradeResult;
+using PriceLookup = Coflnet.Sky.Sniper.Client.Model.PriceLookup;
 
-namespace Coflnet.Sky.Crafts.Services
+namespace Coflnet.Sky.Crafts.Services;
+
+public class KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService> logger,
+    Core.Services.HypixelItemService items = null, ISniperApi sniper = null,
+    IAsynchronousClient api = null, IPricesApi pricesApi = null)
 {
-    public class KatUpgradeService
+    public List<KatUpgradeResult> Results = new();
+    private List<KatUpgradeCost> current;
+    private bool loggedMissingSniper;
+    internal record ObservedPrice(string ItemTag, string BaseRarity, int Cost, Dictionary<string, int> Materials);
+
+    public async Task Update() => await Update(await RefreshPrices());
+
+    internal async Task Update(IEnumerable<KatUpgradeCost> recipes)
     {
-        public List<KatUpgradeResult> Results = new();
-        private IConfiguration config;
-        private readonly Core.Services.HypixelItemService items;
-        private List<Models.KatUpgradeCost> current;
-        internal record ObservedPrice(string ItemTag, string BaseRarity, int Cost, Dictionary<string, int> Materials);
-        private ILogger<KatUpgradeService> logger;
-
-        public KatUpgradeService(IConfiguration config, ILogger<KatUpgradeService> logger, Core.Services.HypixelItemService items = null)
+        logger.LogInformation("start updating kat list");
+        if (sniper == null && !loggedMissingSniper)
         {
-            this.config = config;
-            this.items = items;
-            this.logger = logger;
+            logger.LogInformation("Kat flips disabled because SNIPER_BASE_URL is not configured");
+            loggedMissingSniper = true;
         }
-
-        private static readonly HttpClient client = new();
-        /// <summary>The api returns at most this many active bins per request</summary>
-        private const int BinPageSize = 10;
-        /// <summary>Fetches an api url, replaceable in tests</summary>
-        internal Func<string, Task<string>> Download { get; init; } = url => client.GetStringAsync(url);
-
-        public async Task Update()
-        {
-            var list = await RefreshPrices();
-            logger.LogInformation("start updating kat list");
-            var result = new List<KatUpgradeResult>();
-            // List should be filled as fast as possible but not cleared after that
-            if (Results.Count == 0)
-                Results = result;
-            foreach (var item in list)
-            {
-                try
-                {
-                    await CalculateKatFlips(result, item);
-                }
-                catch (Exception e)
-                {
-                    logger.LogError(e, $"Caclulating Kat flip {item.Name} {item.BaseRarity}");
-                    await Task.Delay(1000);
-                }
-                await Task.Delay(100);
-            }
-            logger.LogInformation("done updating kat list");
+        var result = new List<KatUpgradeResult>();
+        if (Results.Count == 0)
             Results = result;
+        var attempted = 0;
+        var anySucceeded = false;
+        // Hold only one dump at a time, shared by every rarity of this pet in this pass.
+        foreach (var pet in recipes.GroupBy(r => r.ItemTag))
+        {
+            var dump = new Lazy<Task<PriceLookup>>(() => GetDump(pet.Key));
+            foreach (var item in pet)
+                await CalculateKatFlips(result, item, dump);
+            if (!dump.IsValueCreated || sniper == null)
+                continue;
+            attempted++;
+            if ((await dump.Value)?.Lookup != null)
+                anySucceeded = true;
         }
+        if (attempted > 0 && !anySucceeded)
+            logger.LogError("All {Count} Kat sniper dumps failed. Check the dump response contract", attempted);
+        Results = result;
+        logger.LogInformation("done updating kat list");
+    }
 
-        internal async Task CalculateKatFlips(List<KatUpgradeResult> result, Models.KatUpgradeCost item)
+    private async Task<PriceLookup> GetDump(string tag)
+    {
+        if (sniper == null)
+            return null;
+        try
         {
-            var rarity = item.BaseRarity;
-            var upgradedRarity = (Api.Client.Model.Tier)((int)rarity + 1);
-            var auctionsTask = GetActiveBins(item.ItemTag, rarity);
-            var higherAuctions = await GetTargetBins(item.ItemTag, upgradedRarity);
-            var auctions = await auctionsTask;
-            if (auctions.Count == 0)
-                return;
-            var materialCost = await TotalMaterialCost(item);
-            var flips = await Flips(item, upgradedRarity, auctions, higherAuctions, materialCost);
-            result.AddRange(flips.Count > 0 ? flips : [CostOnlyResult(item, auctions[0], upgradedRarity, materialCost)]);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            return await sniper.ApiSniperDumpItemIdGetAsync(tag, cancellationToken: timeout.Token);
         }
-
-        private async Task<List<KatUpgradeResult>> Flips(Models.KatUpgradeCost item, Api.Client.Model.Tier upgradedRarity,
-            List<Api.Client.Model.SaveAuction> auctions, List<Api.Client.Model.SaveAuction> higherAuctions, double materialCost)
+        catch (Exception e)
         {
-            var inputs = await ListingsPerInput(item.ItemTag, upgradedRarity, auctions, higherAuctions);
-            var lowerExp = await LowerExpListings(item.ItemTag, upgradedRarity, higherAuctions, inputs);
-            var flips = new List<KatUpgradeResult>();
-            foreach (var (input, range, listings) in inputs)
-            {
-                var reference = KatReferenceMatcher.Choose([.. listings, .. lowerExp], range);
-                if (reference != null)
-                    flips.Add(SingleResult(item, input, reference, materialCost));
-            }
-            return flips;
+            logger.LogWarning(e, "Could not load Kat references for {Tag}", tag);
+            return null;
         }
+    }
 
-        /// <summary>
-        /// /Kat/all also serves the upgrade and material costs of every recipe (FlipTracker, BackendForFrontend look them up
-        /// by pet and rarity). Without a listing to price a flip the recipe keeps one entry: no reference, no profit.
-        /// </summary>
-        private static KatUpgradeResult CostOnlyResult(Models.KatUpgradeCost item, Api.Client.Model.SaveAuction input,
-            Api.Client.Model.Tier upgradedRarity, double materialCost) => new()
+    private async Task CalculateKatFlips(List<KatUpgradeResult> result, KatUpgradeCost item, Lazy<Task<PriceLookup>> dump)
+    {
+        try
         {
-            OriginAuction = input.Uuid,
-            CoreData = item,
-            MaterialCost = materialCost,
-            UpgradeCost = UpgradeCost(item, input),
-            Profit = 0,
-            TargetRarity = upgradedRarity,
-            PurchaseCost = input.StartingBid,
-            OriginAuctionName = input.ItemName
-        };
-
-        private record InputListings(Api.Client.Model.SaveAuction Input, KatReferenceMatcher.ExpRange Range,
-            List<Api.Client.Model.SaveAuction> Listings);
-
-        /// <summary>
-        /// The target rarity listings that decide each input's reference. <paramref name="cheapest"/> holds the cheapest
-        /// listings of any exp, so when they contain a comparable one they decide. Otherwise the cheapest listings with at
-        /// least the minimum exp are added (one request per distinct minimum). Inputs without exp are skipped.
-        /// </summary>
-        private async Task<List<InputListings>> ListingsPerInput(string itemTag, Api.Client.Model.Tier rarity,
-            List<Api.Client.Model.SaveAuction> inputs, List<Api.Client.Model.SaveAuction> cheapest)
-        {
-            var withEnoughExp = new Dictionary<long, List<Api.Client.Model.SaveAuction>>();
-            var result = new List<InputListings>();
-            foreach (var input in inputs)
-            {
-                if (KatReferenceMatcher.Exp(input) is not long exp)
-                    continue;
-                var range = KatReferenceMatcher.ComparableRange(exp, rarity);
-                result.Add(new(input, range, await DecidingListings(itemTag, rarity, cheapest, range, withEnoughExp)));
-            }
-            return result;
-        }
-
-        private async Task<List<Api.Client.Model.SaveAuction>> DecidingListings(string itemTag, Api.Client.Model.Tier rarity,
-            List<Api.Client.Model.SaveAuction> cheapest, KatReferenceMatcher.ExpRange range,
-            Dictionary<long, List<Api.Client.Model.SaveAuction>> withEnoughExp)
-        {
-            if (cheapest.Count < BinPageSize || KatReferenceMatcher.HasComparable(cheapest, range))
-                return cheapest; // a short page already lists every active bin
-            if (!withEnoughExp.TryGetValue(range.Min, out var listings))
-                withEnoughExp[range.Min] = listings = await GetTargetBins(itemTag, rarity, range.Min, long.MaxValue);
-            return [.. cheapest, .. listings];
-        }
-
-        /// <summary>
-        /// Inputs without a comparable listing are priced by the highest exp listing below their range. The cheapest page
-        /// only shows the cheapest of those (usually Lvl 1), so one request per recipe adds the cheapest listings just below
-        /// the ranges: from half the lowest minimum up to the highest one.
-        /// </summary>
-        private async Task<List<Api.Client.Model.SaveAuction>> LowerExpListings(string itemTag, Api.Client.Model.Tier rarity,
-            List<Api.Client.Model.SaveAuction> cheapest, List<InputListings> inputs)
-        {
-            if (cheapest.Count < BinPageSize)
-                return [];
-            var needing = inputs.Where(i => i.Range.Min > 0 && !KatReferenceMatcher.HasComparable(i.Listings, i.Range)).ToList();
-            if (needing.Count == 0)
-                return [];
-            return await GetTargetBins(itemTag, rarity, needing.Min(i => i.Range.Min) / 2, needing.Max(i => i.Range.Min) - 1);
-        }
-
-        private async Task<double> TotalMaterialCost(Models.KatUpgradeCost item)
-        {
-            var materialCost = await MaterialCost(item.Material, item.Amount);
-            if (item.Material2 != null)
-                materialCost += await MaterialCost(item.Material2, item.Amount2);
-            if (item.Material3 != null)
-                materialCost += await MaterialCost(item.Material3, item.Amount3);
-            if (item.Material4 != null)
-                materialCost += await MaterialCost(item.Material4, item.Amount4);
-            return materialCost;
-        }
-
-        private static KatUpgradeResult SingleResult(Models.KatUpgradeCost item, Api.Client.Model.SaveAuction auction,
-            KatReferenceMatcher.Choice choice, double materialCost)
-        {
-            var reference = choice.Listing;
-            var upgradeCost = UpgradeCost(item, auction);
-            var profit = reference.StartingBid - auction.StartingBid - upgradeCost - materialCost;
-            return new KatUpgradeResult()
-            {
-                OriginAuction = auction.Uuid,
-                CoreData = item,
-                MaterialCost = materialCost,
-                UpgradeCost = upgradeCost,
-                Profit = profit,
-                TargetRarity = (Api.Client.Model.Tier)reference.Tier,
-                ReferenceAuction = reference.Uuid,
-                PurchaseCost = auction.StartingBid,
-                OriginAuctionName = auction.ItemName,
-                LowerExpReference = choice.LowerExp
-            };
-        }
-
-        /// <summary>The Kat discount: 0.3% per level of the input pet</summary>
-        private static double UpgradeCost(Models.KatUpgradeCost item, Api.Client.Model.SaveAuction auction)
-        {
-            var level = (float)int.Parse(Regex.Replace(auction.ItemName.Substring(0, 10), "[^0-9]", ""));
-            return item.Cost * (1 - level * 0.003);
-        }
-
-        private async Task<List<Api.Client.Model.SaveAuction>> GetActiveBins(string itemTag, Api.Client.Model.Tier rarity)
-        {
-            return await GetFromApi<List<Api.Client.Model.SaveAuction>>($"/api/auctions/tag/{itemTag}/active/bin?Rarity={rarity}") ?? [];
-        }
-
-        /// <summary>
-        /// Skin-free target rarity listings, optionally within an exp range. Skins are filtered by the api so they cannot
-        /// fill the page of 10 and hide a plain listing behind it.
-        /// </summary>
-        private async Task<List<Api.Client.Model.SaveAuction>> GetTargetBins(string itemTag, Api.Client.Model.Tier rarity,
-            long? minExp = null, long? maxExp = null)
-        {
-            var path = $"/api/auctions/tag/{itemTag}/active/bin?Rarity={rarity}&PetSkin=None";
-            if (minExp != null)
-                path += $"&PetExp={minExp}-{maxExp}";
-            return await GetFromApi<List<Api.Client.Model.SaveAuction>>(path) ?? [];
-        }
-
-        private async Task<double> MaterialCost(string itemTag, int count)
-        {
-            if (itemTag == null)
-                return 0;
-            if (itemTag == "SKYBLOCK_COIN")
-                return count;
-            var response = await GetFromApi<CurrentPrice>($"/api/item/price/{itemTag}/current?count={count}");
-            if (response?.Available < count)
-                return 20_000_000_000;
-            return response.Buy;
-        }
-
-        private async Task<T> GetFromApi<T>(string path) where T : class
-        {
-            var baseUrl = config["API_BASE_URL"];
-            if (baseUrl == "https://sky.coflnet.com")
-                await Task.Delay(500); // avoid rate limit
-            var manual = await Download($"{baseUrl}{path}");
-            var response = JsonConvert.DeserializeObject<T>(manual);
-            if (response == default(T))
-                logger.LogWarning($"Got empty response from {path}");
-            return response;
-        }
-
-        // Only the background updater calls PlayerState. Keep serving the last good snapshot during an outage.
-        private async Task<List<Models.KatUpgradeCost>> RefreshPrices()
-        {
-            var recipes = await Packaged();
-            if (items == null || string.IsNullOrWhiteSpace(config["PLAYERSTATE_BASE_URL"]))
-                return recipes;
+            List<SaveAuction> inputs;
             try
             {
-                using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
-                var json = await client.GetStringAsync($"{config["PLAYERSTATE_BASE_URL"].TrimEnd('/')}/MenuSample/kat", timeout.Token);
-                var prices = JsonConvert.DeserializeObject<List<ObservedPrice>>(json);
-                if (prices.Count > 0)
-                {
-                    var all = await items.GetItemsAsync().WaitAsync(timeout.Token);
-                    var tags = all.Where(i => !string.IsNullOrEmpty(i.Value.Name))
-                        .GroupBy(i => i.Value.Name).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single().Key);
-                    ApplyPrices(recipes, prices, tags);
-                }
-                return current = recipes;
+                inputs = await GetActiveBins(item);
             }
-            catch (Exception e)
+            catch (ApiException e)
             {
-                logger.LogWarning(e, "Could not refresh verified Kat prices from PlayerState");
-                return current ?? recipes;
+                logger.LogError(e, "Could not load active Kat BINs for {Tag} {Rarity}", item.ItemTag, item.BaseRarity);
+                inputs = null;
             }
+            if (inputs == null)
+                result.Add(SingleResult(item, null, await TotalMaterialCost(item)));
+            else if (inputs.Count > 0)
+                AddResults(result, item, inputs, await dump.Value, await TotalMaterialCost(item));
         }
-
-        internal static void ApplyPrices(List<Models.KatUpgradeCost> recipes, List<ObservedPrice> prices,
-            Dictionary<string, string> tags)
+        catch (Exception e)
         {
-            foreach (var price in prices)
-            {
-                var recipe = recipes.FirstOrDefault(r => r.ItemTag == price.ItemTag && r.BaseRarity.ToString() == price.BaseRarity);
-                if (recipe == null || price.Cost < 0 || price.Materials is not { Count: <= 4 }
-                    || (price.Cost == 0 && price.Materials.Count == 0)
-                    || price.Materials.Any(m => m.Value <= 0 || !tags.ContainsKey(m.Key)))
-                    continue;
-                var materials = price.Materials.Select(m => (tags[m.Key], m.Value)).ToArray();
-                recipe.Cost = price.Cost;
-                (recipe.Material, recipe.Amount) = materials.ElementAtOrDefault(0);
-                (recipe.Material2, recipe.Amount2) = materials.ElementAtOrDefault(1);
-                (recipe.Material3, recipe.Amount3) = materials.ElementAtOrDefault(2);
-                (recipe.Material4, recipe.Amount4) = materials.ElementAtOrDefault(3);
-            }
+            logger.LogError(e, "Calculating Kat flip {Name} {Rarity}", item.Name, item.BaseRarity);
+            await Task.Delay(1000);
         }
-
-        private static async Task<List<Models.KatUpgradeCost>> Packaged() =>
-            JsonConvert.DeserializeObject<List<Models.KatUpgradeCost>>(await File.ReadAllTextAsync("Data/KatUpgrade.json"));
-
-        public async Task<IEnumerable<Models.KatUpgradeCost>> GetKatUpgradeCosts() => current ?? await Packaged();
+        await Task.Delay(100);
     }
+
+    private static Tier NextRarity(Tier rarity) => rarity == Tier.LEGENDARY ? Tier.MYTHIC : rarity + 1;
+
+    private static void AddResults(List<KatUpgradeResult> result, KatUpgradeCost item,
+        List<SaveAuction> inputs, PriceLookup dump, double materialCost)
+    {
+        var matcher = new KatReferenceMatcher(dump, NextRarity(item.BaseRarity));
+        var before = result.Count;
+        foreach (var input in inputs)
+        {
+            var choice = matcher.Choose(input);
+            if (choice != null)
+                result.Add(SingleResult(item, input, materialCost, choice));
+        }
+        // /Kat/all also supplies recipe costs to FlipTracker and BackendForFrontend.
+        if (result.Count == before)
+            result.Add(SingleResult(item, inputs[0], materialCost));
+    }
+
+    private static KatUpgradeResult SingleResult(KatUpgradeCost item, SaveAuction input, double materialCost,
+        KatReferenceMatcher.Choice choice = null)
+    {
+        var upgradeCost = input == null ? item.Cost : UpgradeCost(item, input);
+        return new()
+        {
+            OriginAuction = input?.Uuid,
+            CoreData = item,
+            MaterialCost = materialCost,
+            UpgradeCost = upgradeCost,
+            Profit = choice == null ? 0 : choice.Price - input.StartingBid - upgradeCost - materialCost,
+            TargetRarity = NextRarity(item.BaseRarity),
+            // SkyApi and the auction page accept the 17-hex short ID. Preserve leading zeros for AuctionService.GetId.
+            ReferenceAuction = choice?.Listing.AuctionId.ToString("x16").Insert(12, "4"),
+            LowerExpReference = choice?.LowerExp ?? false,
+            PurchaseCost = input?.StartingBid ?? 0,
+            OriginAuctionName = input?.ItemName
+        };
+    }
+
+    private async Task<List<SaveAuction>> GetActiveBins(KatUpgradeCost item)
+    {
+        // AuctionsApi.ApiAuctionsTagItemTagActiveBinGetAsync discards its query dictionary in 0.8.1.
+        var options = new RequestOptions();
+        options.PathParameters.Add("itemTag", item.ItemTag);
+        options.QueryParameters.Add("Rarity", item.BaseRarity.ToString());
+        await DelayForPublicApi();
+        var response = await api.GetAsync<List<SaveAuction>>("/api/auctions/tag/{itemTag}/active/bin", options);
+        if (Configuration.DefaultExceptionFactory("ApiAuctionsTagItemTagActiveBinGet", response) is { } error)
+            throw error;
+        return response.Data ?? [];
+    }
+
+    private Task DelayForPublicApi() => config["API_BASE_URL"] == "https://sky.coflnet.com"
+        ? Task.Delay(500) : Task.CompletedTask;
+
+    private async Task<double> MaterialCost(string itemTag, int count)
+    {
+        if (itemTag == null)
+            return 0;
+        if (itemTag == "SKYBLOCK_COIN")
+            return count;
+        await DelayForPublicApi();
+        var response = await pricesApi.ApiItemPriceItemTagCurrentGetAsync(itemTag, count);
+        return response.Available < count ? 20_000_000_000 : response.Buy;
+    }
+
+    private async Task<double> TotalMaterialCost(KatUpgradeCost item)
+    {
+        var materialCost = await MaterialCost(item.Material, item.Amount);
+        if (item.Material2 != null)
+            materialCost += await MaterialCost(item.Material2, item.Amount2);
+        if (item.Material3 != null)
+            materialCost += await MaterialCost(item.Material3, item.Amount3);
+        if (item.Material4 != null)
+            materialCost += await MaterialCost(item.Material4, item.Amount4);
+        return materialCost;
+    }
+
+    /// <summary>The Kat discount: 0.3% per level of the input pet</summary>
+    private static double UpgradeCost(KatUpgradeCost item, SaveAuction auction)
+    {
+        var level = (float)int.Parse(Regex.Replace(auction.ItemName.Substring(0, 10), "[^0-9]", ""));
+        return item.Cost * (1 - level * 0.003);
+    }
+
+    // Only the background updater calls PlayerState. Keep serving the last good snapshot during an outage.
+    private async Task<List<KatUpgradeCost>> RefreshPrices()
+    {
+        var recipes = await Packaged();
+        if (items == null || string.IsNullOrWhiteSpace(config["PLAYERSTATE_BASE_URL"]))
+            return recipes;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            // PlayerState.Client 0.24 has no typed method for this endpoint yet.
+            var client = new PlayerState.Client.Client.ApiClient(config["PLAYERSTATE_BASE_URL"]);
+            var response = await client.GetAsync<List<ObservedPrice>>("/MenuSample/kat", new(), cancellationToken: timeout.Token);
+            var prices = response.Data;
+            if (prices.Count > 0)
+            {
+                var all = await items.GetItemsAsync().WaitAsync(timeout.Token);
+                var tags = all.Where(i => !string.IsNullOrEmpty(i.Value.Name))
+                    .GroupBy(i => i.Value.Name).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single().Key);
+                ApplyPrices(recipes, prices, tags);
+            }
+            return current = recipes;
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Could not refresh verified Kat prices from PlayerState");
+            return current ?? recipes;
+        }
+    }
+
+    internal static void ApplyPrices(List<KatUpgradeCost> recipes, List<ObservedPrice> prices,
+        Dictionary<string, string> tags)
+    {
+        foreach (var price in prices)
+        {
+            var recipe = recipes.FirstOrDefault(r => r.ItemTag == price.ItemTag && r.BaseRarity.ToString() == price.BaseRarity);
+            if (recipe == null || price.Cost < 0 || price.Materials is not { Count: <= 4 }
+                || (price.Cost == 0 && price.Materials.Count == 0)
+                || price.Materials.Any(m => m.Value <= 0 || !tags.ContainsKey(m.Key)))
+                continue;
+            var materials = price.Materials.Select(m => (tags[m.Key], m.Value)).ToArray();
+            recipe.Cost = price.Cost;
+            (recipe.Material, recipe.Amount) = materials.ElementAtOrDefault(0);
+            (recipe.Material2, recipe.Amount2) = materials.ElementAtOrDefault(1);
+            (recipe.Material3, recipe.Amount3) = materials.ElementAtOrDefault(2);
+            (recipe.Material4, recipe.Amount4) = materials.ElementAtOrDefault(3);
+        }
+    }
+
+    private static async Task<List<KatUpgradeCost>> Packaged() =>
+        JsonConvert.DeserializeObject<List<KatUpgradeCost>>(await File.ReadAllTextAsync("Data/KatUpgrade.json"));
+
+    public async Task<IEnumerable<KatUpgradeCost>> GetKatUpgradeCosts() => current ?? await Packaged();
 }

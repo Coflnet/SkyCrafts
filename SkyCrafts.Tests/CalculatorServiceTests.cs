@@ -1,6 +1,9 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using Coflnet.Sky.Sniper.Client.Api;
+using IPricesApi = Coflnet.Sky.Api.Client.Api.IPricesApi;
 using Coflnet.Sky.Crafts.Models;
 using Coflnet.Sky.Crafts.Services;
 using Coflnet.Sky.PlayerState.Client.Api;
@@ -31,15 +34,9 @@ public class CalculatorServiceTests
         }
     }
 
-    private sealed class OutputPrices(IConfiguration config) : CalculatorService(config, Substitute.For<IItemsApi>())
+    private sealed class OutputPrices(ISniperApi sniper) : CalculatorService(Substitute.For<IConfiguration>(), Substitute.For<IItemsApi>(), sniper: sniper)
     {
-        public int BatchReads;
         public List<string> PriceReads { get; } = new();
-        protected override Task<Dictionary<string, long>> LoadCleanPrices(string baseUrl)
-        {
-            BatchReads++;
-            return Task.FromResult(new Dictionary<string, long> { ["SWORD"] = 1000, ["COAL"] = 700 });
-        }
         protected override Task<PriceResponse> GetPriceFor(string tag, long count)
         {
             PriceReads.Add(tag);
@@ -50,19 +47,20 @@ public class CalculatorServiceTests
     [Fact]
     public async Task OutputValuationSharesCleanBatchAndPreservesBazaarAndMissingTagPrices()
     {
-        var config = Substitute.For<IConfiguration>();
-        config["SNIPER_BASE_URL"].Returns("http://sniper");
-        var calculator = new OutputPrices(config);
+        var sniper = Substitute.For<ISniperApi>();
+        sniper.ApiSniperPricesCleanGetAsync(cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<string, long> { ["SWORD"] = 1000, ["COAL"] = 700 });
+        var calculator = new OutputPrices(sniper);
         var bazaar = new HashSet<string> { "COAL" };
         Assert.Equal(39.9, await calculator.GetOutputSellPrice("COAL", bazaar));
-        Assert.Equal(0, calculator.BatchReads);
+        Assert.Empty(sniper.ReceivedCalls());
         Assert.Equal(980, await calculator.GetOutputSellPrice("SWORD", bazaar));
         Assert.Equal(30, await calculator.GetOutputSellPrice("UNKNOWN", bazaar));
-        Assert.Equal(1, calculator.BatchReads);
+        Assert.Single(sniper.ReceivedCalls());
         Assert.Equal(new[] { "COAL", "UNKNOWN" }, calculator.PriceReads);
         calculator.ResetPriceCaches();
         Assert.Equal(980, await calculator.GetOutputSellPrice("SWORD", bazaar));
-        Assert.Equal(2, calculator.BatchReads);
+        Assert.Equal(2, sniper.ReceivedCalls().Count());
     }
 
     [Fact]
@@ -171,18 +169,20 @@ public class CalculatorServiceTests
         Assert.Equal(4, nextFour.Sum(t => t.Capacity));
     }
 
-    [Fact]
-    public void BuildCurrentPriceUrl_AddsCountAndMinAge()
+    [Theory]
+    [InlineData("WITHER_LEGGINGS", 3)]
+    [InlineData("ENCHANTED_BOOK:a b", 1)]
+    public async Task CurrentPrice_PassesTagCountAndMinimumAgeToSkyApi(string tag, int count)
     {
-        var url = CalculatorService.BuildCurrentPriceUrl("http://sky-api", "WITHER_LEGGINGS", 3);
-        Assert.Equal("http://sky-api/api/item/price/WITHER_LEGGINGS/current?count=3&minAgeSeconds=120", url);
-    }
+        var prices = Substitute.For<IPricesApi>();
+        prices.ApiItemPriceItemTagCurrentGetAsync(tag, count, 120)
+            .Returns(new Coflnet.Sky.Api.Client.Model.CurrentPrice(buy: count * 500, available: count, isAh: true));
+        var items = Substitute.For<IItemsApi>();
+        items.ApiItemsNpccostGetAsync().Returns(new List<NpcCost>());
+        var calculator = new CalculatorService(Substitute.For<IConfiguration>(), items, prices: prices);
 
-    [Fact]
-    public void BuildCurrentPriceUrl_EncodesTag()
-    {
-        var url = CalculatorService.BuildCurrentPriceUrl("http://sky-api", "ENCHANTED_BOOK:a b", 1);
-        Assert.Contains("/ENCHANTED_BOOK%3aa+b/current", url);
-        Assert.Contains("minAgeSeconds=120", url);
+        var tranche = Assert.Single(await calculator.GetBuyTranchesAsync(tag, [], count));
+        Assert.Equal(500, tranche.UnitPrice);
+        Assert.Equal(count, tranche.Capacity);
     }
 }

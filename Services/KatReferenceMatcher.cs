@@ -2,58 +2,89 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Coflnet.Sky.Api.Client.Model;
+using PriceLookup = Coflnet.Sky.Sniper.Client.Model.PriceLookup;
+using ReferencePrice = Coflnet.Sky.Sniper.Client.Model.ReferencePrice;
 
 namespace Coflnet.Sky.Crafts.Services;
 
-/// <summary>
-/// Picks the resale reference for a Kat upgrade. Kat keeps the pet's exp, so the upgraded pet has the input's exp at the
-/// next rarity (which is a lower level there). A target rarity listing only tells what the upgraded pet sells for if its
-/// exp is close to that; the cheapest listing of any level priced Lvl 1 pets like Lvl 79 ones.
-/// In levels at the target rarity the range is about ten levels below to one level above the upgraded pet.
-/// </summary>
-public static class KatReferenceMatcher
+internal class KatReferenceMatcher(PriceLookup dump, Tier target)
 {
-    /// <summary>A reference may have at most this many percent more exp than the upgraded pet (plus <see cref="ExpSlackAbove"/>)</summary>
-    public const long MaxExpAbovePercent = 10;
-    /// <summary>Allowance above for low level pets: about the first two levels at Legendary, five at Uncommon</summary>
-    public const long ExpSlackAbove = 1_000;
-    /// <summary>A reference needs at least this many percent of the upgraded pet's exp (minus <see cref="ExpSlackBelow"/>)</summary>
-    public const long MinExpPercent = 50;
-    /// <summary>Allowance below: low levels (about the first 10 at Legendary, 20 at Uncommon) sell like Lvl 1, so they stay comparable</summary>
-    public const long ExpSlackBelow = 10_000;
+    private static readonly string[] Buckets = ["0", "0.3", "0.6", "1", "2", "3", "4", "5", "6", "7"];
+    private readonly ILookup<int, Choice> listings = Listings(dump, target)
+        .ToLookup(l => l.Bucket, l => l.Choice);
 
-    /// <summary>Inclusive exp range of listings comparable to an upgraded pet</summary>
-    public readonly record struct ExpRange(long Min, long Max)
+    private static bool IsDragon(string tag) => tag is "PET_GOLDEN_DRAGON" or "PET_JADE_DRAGON" or "PET_ROSE_DRAGON";
+
+    // SkySniper/Services/SniperService.cs: NormalizeData, HighExp and NormalizeNumberTo.
+    // The integer multiplier and inclusive 2.5M boundary are intentional.
+    internal static string Bucket(long exp, string tag, Tier rarity)
     {
-        public bool Contains(long exp) => exp >= Min && exp <= Max;
+        var dragon = IsDragon(tag);
+        if (!dragon)
+            exp = Math.Min(exp, MaxLevelExp(rarity));
+        const int group = 4_225_538;
+        const int dragonGroup = 30_036_483;
+        var multiplier = dragon ? dragonGroup * 7 / (group * 6) : 1;
+        if (exp >= 1_000_000 * multiplier && exp <= 2_500_000 * multiplier)
+            return "0.3";
+        if (exp > 2_500_000 * multiplier && exp < group * multiplier)
+            return "0.6";
+        return Math.Min(exp / (dragon ? dragonGroup : group), dragon ? 7 : 6).ToString(CultureInfo.InvariantCulture);
     }
 
-    /// <summary>
-    /// Listings comparable to a pet with <paramref name="exp"/> at <paramref name="rarity"/>.
-    /// Exp beyond Lvl 100 adds no value, so it is capped there and every maxed listing counts as comparable to a maxed pet.
-    /// </summary>
-    public static ExpRange ComparableRange(long exp, Tier rarity)
+    // SkySniper/Models/AuctionKey.cs:359 joins enchants, reforge, [key, value] pairs, tier and count.
+    private static IEnumerable<(int Bucket, Choice Choice)> Listings(PriceLookup dump, Tier target)
     {
-        var maxLevelExp = MaxLevelExp(rarity);
-        var capped = Math.Min(exp, maxLevelExp);
-        var min = Math.Max(0, capped * MinExpPercent / 100 - ExpSlackBelow);
-        var max = capped + capped * MaxExpAbovePercent / 100 + ExpSlackAbove;
-        return new(min, max >= maxLevelExp ? long.MaxValue : max);
+        const string modifier = @"\[[^,\[\]]+, [^\[\]]*\]";
+        const string petKey = $@"^\S* \w+ (?:{modifier},)*\[exp, ([\d.]+)\](?:,{modifier})* (\w+) \d+\z";
+        foreach (var (key, auctions) in dump?.Lookup ?? [])
+        {
+            if (auctions?.Lbins is not { Count: > 0 } || key.Contains("[skin, ")
+                || key.Contains("[petItem, TIER_BOOST]", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var match = Regex.Match(key, petKey);
+            var bucket = Array.IndexOf(Buckets, match.Groups[1].Value);
+            if (bucket < 0 || match.Groups[2].Value != target.ToString())
+                continue;
+            var ceiling = auctions.Price > 0 ? auctions.Price : long.MaxValue;
+            foreach (var listing in auctions.Lbins)
+                yield return (bucket, new(listing, Math.Min(listing.Price, ceiling)));
+        }
+    }
+
+    internal record Choice(ReferencePrice Listing, long Price, bool LowerExp = false);
+
+    internal Choice Choose(SaveAuction input)
+    {
+        if (Exp(input) is not long exp)
+            return null;
+        var bucket = Array.IndexOf(Buckets, Bucket(exp, input.Tag, target));
+        // Scanning upwards keeps the closest listing on ties. Overflow EXP is equivalent only at level 100.
+        var best = Enumerable.Range(bucket, Buckets.Length - bucket).SelectMany(i => listings[i]).MinBy(l => l.Price);
+        var maxed = !IsDragon(input.Tag) && exp >= MaxLevelExp(target);
+        if (best != null && (listings.Contains(bucket) || maxed))
+            return best;
+
+        var lower = listings[bucket - 1];
+        if (!lower.Select(l => l.Listing.AuctionId).Distinct().Skip(1).Any())
+            return null;
+        var fallback = lower.MinBy(l => l.Price);
+        return (best?.Price < fallback.Price ? best : fallback) with { LowerExp = true };
     }
 
     /// <summary>Total exp to reach Lvl 100 (pet_levels of the NEU repo, also used by the PetLevel auction filter)</summary>
-    public static long MaxLevelExp(Tier rarity) => rarity switch
+    private static long MaxLevelExp(Tier rarity) => rarity switch
     {
         Tier.COMMON => 5_624_785,
         Tier.UNCOMMON => 8_644_220,
         Tier.RARE => 12_626_665,
         Tier.EPIC => 18_608_500,
-        _ => 25_353_230 // Legendary and above level the same
+        _ => 25_353_230
     };
 
-    /// <summary>The pet exp from the flattened nbt, null when the auction carries none</summary>
-    public static long? Exp(SaveAuction auction)
+    internal static long? Exp(SaveAuction auction)
     {
         if (auction?.FlatNbt == null || !auction.FlatNbt.TryGetValue("exp", out var raw))
             return null;
@@ -61,54 +92,4 @@ public static class KatReferenceMatcher
             return null;
         return (long)exp;
     }
-
-    /// <summary>The listing that prices the upgraded pet; <paramref name="LowerExp"/> when no comparable listing existed</summary>
-    public sealed record Choice(SaveAuction Listing, bool LowerExp);
-
-    /// <summary>
-    /// The resale reference among <paramref name="listings"/>, null when no listing (without skin) is usable.
-    /// With a comparable listing (exp within <paramref name="range"/>) the price is the cheapest listing that is comparable
-    /// or has more exp: nobody pays more for the upgraded pet than for one with more exp.
-    /// Without one the upgraded pet is worth at least a lower exp pet, so a listing below the range prices it (understating
-    /// it, see <see cref="LowerExpPrice"/>). Listings above the range alone never price a pet, they only cap that price.
-    /// Skinned listings are no reference: a skin can be worth more than the pet (live: Lvl 100 Rabbit with skin at 450M, without 11M).
-    /// </summary>
-    public static Choice Choose(IEnumerable<SaveAuction> listings, ExpRange range)
-    {
-        var usable = (listings ?? []).Where(l => !HasSkin(l) && Exp(l) != null).DistinctBy(l => l.Uuid).ToList();
-        var enoughExp = usable.Where(l => Exp(l) >= range.Min)
-            .OrderBy(l => l.StartingBid).ThenBy(l => IsComparable(l, range) ? 0 : 1).ToList();
-        if (enoughExp.Any(l => IsComparable(l, range)))
-            return new(enoughExp[0], false);
-        var lower = LowerExpPrice(usable, range.Min);
-        if (lower == null)
-            return null;
-        var dominating = enoughExp.FirstOrDefault();
-        return new(dominating?.StartingBid < lower.StartingBid ? dominating : lower, true);
-    }
-
-    /// <summary>Whether <paramref name="listings"/> contain a usable listing within <paramref name="range"/></summary>
-    public static bool HasComparable(IEnumerable<SaveAuction> listings, ExpRange range) =>
-        (listings ?? []).Any(l => !HasSkin(l) && IsComparable(l, range));
-
-    /// <summary>
-    /// The listing below <paramref name="minExp"/> that is a lower bound for the upgraded pet. At least two listings close to
-    /// the highest exp one (within the upward tolerance) confirm each other, the cheapest of them prices it. A single one
-    /// may be a stale outlier (a Lvl 72 at 30M next to Lvl 1s at 3M), so then the cheapest listing below the range does.
-    /// </summary>
-    private static SaveAuction LowerExpPrice(List<SaveAuction> usable, long minExp)
-    {
-        var below = usable.Where(l => Exp(l) < minExp).ToList();
-        if (below.Count == 0)
-            return null;
-        var highest = below.Max(l => Exp(l).Value);
-        var closeTo = highest - highest * MaxExpAbovePercent / 100 - ExpSlackAbove;
-        var close = below.Where(l => Exp(l) >= closeTo).ToList();
-        return (close.Count >= 2 ? close : below).MinBy(l => l.StartingBid);
-    }
-
-    private static bool IsComparable(SaveAuction listing, ExpRange range) => Exp(listing) is long exp && range.Contains(exp);
-
-    private static bool HasSkin(SaveAuction listing) =>
-        listing.FlatNbt?.TryGetValue("skin", out var skin) == true && !string.IsNullOrEmpty(skin);
 }

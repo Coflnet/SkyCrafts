@@ -4,10 +4,10 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
-using System.Net.Http.Json;
 using System.Threading;
-using System.Text.Json;
 using System.Threading.Tasks;
+using IPricesApi = Coflnet.Sky.Api.Client.Api.IPricesApi;
+using Coflnet.Sky.Sniper.Client.Api;
 using Coflnet.Sky.Bazaar.Client.Api;
 using Coflnet.Sky.Bazaar.Flipper.Client.Api;
 using Coflnet.Sky.Crafts.Models;
@@ -20,7 +20,8 @@ namespace Coflnet.Sky.Crafts.Services
 {
     public class CalculatorService
     {
-        private static readonly HttpClient client = new HttpClient();
+        private readonly ISniperApi sniper;
+        private readonly IPricesApi prices;
         private static readonly IReadOnlyDictionary<string, double> HardcodedSourceCosts = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             // Hypixel exposes the Cheap Tuxedo as a 3m set in the UI, so each of the three pieces
@@ -107,10 +108,13 @@ namespace Coflnet.Sky.Crafts.Services
         private bool loggedCoinsPerCopperFallback;
 
         public CalculatorService(IConfiguration config, IItemsApi playerItemsApi, IBazaarApi bazaarApi = null, IOrderBookApi orderBookApi = null,
-            IBazaarFlipperApi bazaarFlipperApi = null, TopBuyOrderAverage topBuyOrderAverage = null)
+            IBazaarFlipperApi bazaarFlipperApi = null, TopBuyOrderAverage topBuyOrderAverage = null,
+            ISniperApi sniper = null, IPricesApi prices = null)
         {
             this.topBuyOrderAverage = topBuyOrderAverage ?? new TopBuyOrderAverage();
             this.config = config;
+            this.sniper = sniper;
+            this.prices = prices;
             this.playerItemsApi = playerItemsApi;
             this.bazaarApi = bazaarApi;
             this.orderBookApi = orderBookApi;
@@ -249,12 +253,11 @@ namespace Coflnet.Sky.Crafts.Services
         {
             if (bazaarItems.Contains(tag))
                 return (await GetPriceFor(tag, 1)).BuyPrice - 0.1;
-            var baseUrl = config?["SNIPER_BASE_URL"];
-            if (!string.IsNullOrWhiteSpace(baseUrl))
+            if (sniper != null)
             {
                 Task<Dictionary<string, long>> batch;
                 lock (cleanPricesLock)
-                    batch = cleanPricesTask ??= LoadCleanPrices(baseUrl);
+                    batch = cleanPricesTask ??= LoadCleanPrices();
                 var prices = await batch;
                 if (prices.TryGetValue(tag, out var unitPrice) && unitPrice > 0)
                     return unitPrice * 0.98;
@@ -262,15 +265,14 @@ namespace Coflnet.Sky.Crafts.Services
             return (await GetPriceFor(tag, 1)).SellPrice;
         }
 
-        protected virtual async Task<Dictionary<string, long>> LoadCleanPrices(string baseUrl)
+        private async Task<Dictionary<string, long>> LoadCleanPrices()
         {
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                return await client.GetFromJsonAsync<Dictionary<string, long>>(
-                    baseUrl.TrimEnd('/') + "/api/sniper/prices/clean", timeout.Token) ?? new();
+                return await sniper.ApiSniperPricesCleanGetAsync(cancellationToken: timeout.Token) ?? new();
             }
-            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or Newtonsoft.Json.JsonException or Sniper.Client.Client.ApiException)
             {
                 Console.WriteLine($"Clean price batch unavailable for this pricing pass: {ex.Message}");
                 return new();
@@ -657,7 +659,7 @@ namespace Coflnet.Sky.Crafts.Services
                 {
                     return await GetPriceFor(request.tag, request.quantity);
                 }
-                catch (HttpRequestException)
+                catch (Exception ex) when (ex is HttpRequestException or Api.Client.Client.ApiException)
                 {
                     return null;
                 }
@@ -671,38 +673,19 @@ namespace Coflnet.Sky.Crafts.Services
         /// </summary>
         internal const int MinIngredientAuctionAgeSeconds = 120;
 
-        internal static string BuildCurrentPriceUrl(string baseUrl, string itemTag, long count)
-        {
-            return $"{baseUrl}/api/item/price/{System.Web.HttpUtility.UrlEncode(itemTag)}/current?count={count}&minAgeSeconds={MinIngredientAuctionAgeSeconds}";
-        }
-
         protected virtual async Task<PriceResponse> GetPriceFor(string itemTag, long count)
         {
-            var baseUrl = config["API_BASE_URL"];
-            if (baseUrl == "https://sky.coflnet.com")
+            if (config["API_BASE_URL"] == "https://sky.coflnet.com")
                 await Task.Delay(600); // avoid rate limiting
-            var url = BuildCurrentPriceUrl(config["API_BASE_URL"], itemTag, count);
-            var response = await client.GetStringAsync(url);
-            if (string.IsNullOrEmpty(response))
+            var quantity = checked((int)count);
+            var price = await prices.ApiItemPriceItemTagCurrentGetAsync(itemTag, quantity, MinIngredientAuctionAgeSeconds);
+            if (price == null)
             {
-                Console.WriteLine($"FATAL: Requesting {url} failed with empty response");
                 await Task.Delay(1000);
-                response = await client.GetStringAsync(url);
+                price = await prices.ApiItemPriceItemTagCurrentGetAsync(itemTag, quantity, MinIngredientAuctionAgeSeconds);
             }
-            try
-            {
-                return JsonSerializer.Deserialize<PriceResponse>(response);
-            }
-            catch (System.Text.Json.JsonException)
-            {
-                Console.WriteLine($"FATAL: Requesting {url} failed with invalid response '{response}'");
-                return new PriceResponse()
-                {
-                    Available = 0,
-                    BuyPrice = 10_000_000_000,
-                    SellPrice = 0
-                };
-            }
+            return price == null ? new PriceResponse { BuyPrice = 10_000_000_000 }
+                : new PriceResponse { BuyPrice = price.Buy, SellPrice = price.Sell, Available = price.Available, IsAh = price.IsAh };
         }
 
         public IEnumerable<Ingredient> NeedCount(ItemData item)
