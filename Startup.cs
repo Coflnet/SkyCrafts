@@ -43,6 +43,9 @@ namespace Coflnet.Sky.Crafts
             services.AddSingleton<RequirementService>();
             services.AddSingleton<HypixelItemService>();
             services.AddHttpClient();
+            if (!string.IsNullOrWhiteSpace(Configuration["SNIPER_BASE_URL"]))
+                services.AddSingleton<Sniper.Client.Api.ISniperApi>(_ => new Sniper.Client.Api.SniperApi(Configuration["SNIPER_BASE_URL"]));
+            services.AddSingleton<Api.Client.Client.IAsynchronousClient>(_ => new Api.Client.Client.ApiClient(Configuration["API_BASE_URL"]));
             services.AddSingleton<Api.Client.Api.IPricesApi>(provider => new Api.Client.Api.PricesApi(Configuration["API_BASE_URL"]));
             services.AddSingleton<Api.Client.Api.IItemApi>(provider => new Api.Client.Api.ItemApi(Configuration["API_BASE_URL"]));
             services.AddSingleton<Items.Client.Api.IItemsApi>(provider => new Items.Client.Api.ItemsApi(Configuration["ITEMS_BASE_URL"]));
