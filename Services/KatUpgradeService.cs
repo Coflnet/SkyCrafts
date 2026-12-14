@@ -30,6 +30,11 @@ namespace Coflnet.Sky.Crafts.Services
         }
 
         private static readonly HttpClient client = new();
+        /// <summary>The api returns at most this many active bins per request</summary>
+        private const int BinPageSize = 10;
+        /// <summary>Fetches an api url, replaceable in tests</summary>
+        internal Func<string, Task<string>> Download { get; init; } = url => client.GetStringAsync(url);
+
         public async Task Update()
         {
             var list = await RefreshPrices();
@@ -55,16 +60,104 @@ namespace Coflnet.Sky.Crafts.Services
             Results = result;
         }
 
-        private async Task CalculateKatFlips(List<KatUpgradeResult> result, Models.KatUpgradeCost item)
+        internal async Task CalculateKatFlips(List<KatUpgradeResult> result, Models.KatUpgradeCost item)
         {
             var rarity = item.BaseRarity;
             var upgradedRarity = (Api.Client.Model.Tier)((int)rarity + 1);
             var auctionsTask = GetActiveBins(item.ItemTag, rarity);
-            var higherAuctions = await GetActiveBins(item.ItemTag, upgradedRarity);
+            var higherAuctions = await GetTargetBins(item.ItemTag, upgradedRarity);
             var auctions = await auctionsTask;
-            if (auctions.Count == 0 || higherAuctions.Count == 0)
+            if (auctions.Count == 0)
                 return;
-            var lbin = higherAuctions.First();
+            var materialCost = await TotalMaterialCost(item);
+            var flips = await Flips(item, upgradedRarity, auctions, higherAuctions, materialCost);
+            result.AddRange(flips.Count > 0 ? flips : [CostOnlyResult(item, auctions[0], upgradedRarity, materialCost)]);
+        }
+
+        private async Task<List<KatUpgradeResult>> Flips(Models.KatUpgradeCost item, Api.Client.Model.Tier upgradedRarity,
+            List<Api.Client.Model.SaveAuction> auctions, List<Api.Client.Model.SaveAuction> higherAuctions, double materialCost)
+        {
+            var inputs = await ListingsPerInput(item.ItemTag, upgradedRarity, auctions, higherAuctions);
+            var lowerExp = await LowerExpListings(item.ItemTag, upgradedRarity, higherAuctions, inputs);
+            var flips = new List<KatUpgradeResult>();
+            foreach (var (input, range, listings) in inputs)
+            {
+                var reference = KatReferenceMatcher.Choose([.. listings, .. lowerExp], range);
+                if (reference != null)
+                    flips.Add(SingleResult(item, input, reference, materialCost));
+            }
+            return flips;
+        }
+
+        /// <summary>
+        /// /Kat/all also serves the upgrade and material costs of every recipe (FlipTracker, BackendForFrontend look them up
+        /// by pet and rarity). Without a listing to price a flip the recipe keeps one entry: no reference, no profit.
+        /// </summary>
+        private static KatUpgradeResult CostOnlyResult(Models.KatUpgradeCost item, Api.Client.Model.SaveAuction input,
+            Api.Client.Model.Tier upgradedRarity, double materialCost) => new()
+        {
+            OriginAuction = input.Uuid,
+            CoreData = item,
+            MaterialCost = materialCost,
+            UpgradeCost = UpgradeCost(item, input),
+            Profit = 0,
+            TargetRarity = upgradedRarity,
+            PurchaseCost = input.StartingBid,
+            OriginAuctionName = input.ItemName
+        };
+
+        private record InputListings(Api.Client.Model.SaveAuction Input, KatReferenceMatcher.ExpRange Range,
+            List<Api.Client.Model.SaveAuction> Listings);
+
+        /// <summary>
+        /// The target rarity listings that decide each input's reference. <paramref name="cheapest"/> holds the cheapest
+        /// listings of any exp, so when they contain a comparable one they decide. Otherwise the cheapest listings with at
+        /// least the minimum exp are added (one request per distinct minimum). Inputs without exp are skipped.
+        /// </summary>
+        private async Task<List<InputListings>> ListingsPerInput(string itemTag, Api.Client.Model.Tier rarity,
+            List<Api.Client.Model.SaveAuction> inputs, List<Api.Client.Model.SaveAuction> cheapest)
+        {
+            var withEnoughExp = new Dictionary<long, List<Api.Client.Model.SaveAuction>>();
+            var result = new List<InputListings>();
+            foreach (var input in inputs)
+            {
+                if (KatReferenceMatcher.Exp(input) is not long exp)
+                    continue;
+                var range = KatReferenceMatcher.ComparableRange(exp, rarity);
+                result.Add(new(input, range, await DecidingListings(itemTag, rarity, cheapest, range, withEnoughExp)));
+            }
+            return result;
+        }
+
+        private async Task<List<Api.Client.Model.SaveAuction>> DecidingListings(string itemTag, Api.Client.Model.Tier rarity,
+            List<Api.Client.Model.SaveAuction> cheapest, KatReferenceMatcher.ExpRange range,
+            Dictionary<long, List<Api.Client.Model.SaveAuction>> withEnoughExp)
+        {
+            if (cheapest.Count < BinPageSize || KatReferenceMatcher.HasComparable(cheapest, range))
+                return cheapest; // a short page already lists every active bin
+            if (!withEnoughExp.TryGetValue(range.Min, out var listings))
+                withEnoughExp[range.Min] = listings = await GetTargetBins(itemTag, rarity, range.Min, long.MaxValue);
+            return [.. cheapest, .. listings];
+        }
+
+        /// <summary>
+        /// Inputs without a comparable listing are priced by the highest exp listing below their range. The cheapest page
+        /// only shows the cheapest of those (usually Lvl 1), so one request per recipe adds the cheapest listings just below
+        /// the ranges: from half the lowest minimum up to the highest one.
+        /// </summary>
+        private async Task<List<Api.Client.Model.SaveAuction>> LowerExpListings(string itemTag, Api.Client.Model.Tier rarity,
+            List<Api.Client.Model.SaveAuction> cheapest, List<InputListings> inputs)
+        {
+            if (cheapest.Count < BinPageSize)
+                return [];
+            var needing = inputs.Where(i => i.Range.Min > 0 && !KatReferenceMatcher.HasComparable(i.Listings, i.Range)).ToList();
+            if (needing.Count == 0)
+                return [];
+            return await GetTargetBins(itemTag, rarity, needing.Min(i => i.Range.Min) / 2, needing.Max(i => i.Range.Min) - 1);
+        }
+
+        private async Task<double> TotalMaterialCost(Models.KatUpgradeCost item)
+        {
             var materialCost = await MaterialCost(item.Material, item.Amount);
             if (item.Material2 != null)
                 materialCost += await MaterialCost(item.Material2, item.Amount2);
@@ -72,19 +165,15 @@ namespace Coflnet.Sky.Crafts.Services
                 materialCost += await MaterialCost(item.Material3, item.Amount3);
             if (item.Material4 != null)
                 materialCost += await MaterialCost(item.Material4, item.Amount4);
-            foreach (var auction in auctions)
-            {
-                var singleResult = SingleResult(item, auction, lbin, materialCost);
-                if (singleResult != null)
-                    result.Add(singleResult);
-            }
+            return materialCost;
         }
 
-        private static KatUpgradeResult SingleResult(Models.KatUpgradeCost item, Api.Client.Model.SaveAuction auction, Api.Client.Model.SaveAuction lbin, double materialCost)
+        private static KatUpgradeResult SingleResult(Models.KatUpgradeCost item, Api.Client.Model.SaveAuction auction,
+            KatReferenceMatcher.Choice choice, double materialCost)
         {
-            var level = (float)int.Parse(Regex.Replace(auction.ItemName.Substring(0, 10), "[^0-9]", ""));
-            var upgradeCost = item.Cost * (1 - level * 0.003);
-            var profit = lbin.StartingBid - auction.StartingBid - upgradeCost - materialCost;
+            var reference = choice.Listing;
+            var upgradeCost = UpgradeCost(item, auction);
+            var profit = reference.StartingBid - auction.StartingBid - upgradeCost - materialCost;
             return new KatUpgradeResult()
             {
                 OriginAuction = auction.Uuid,
@@ -92,16 +181,37 @@ namespace Coflnet.Sky.Crafts.Services
                 MaterialCost = materialCost,
                 UpgradeCost = upgradeCost,
                 Profit = profit,
-                TargetRarity = (Api.Client.Model.Tier)lbin.Tier,
-                ReferenceAuction = lbin.Uuid,
+                TargetRarity = (Api.Client.Model.Tier)reference.Tier,
+                ReferenceAuction = reference.Uuid,
                 PurchaseCost = auction.StartingBid,
-                OriginAuctionName = auction.ItemName
+                OriginAuctionName = auction.ItemName,
+                LowerExpReference = choice.LowerExp
             };
+        }
+
+        /// <summary>The Kat discount: 0.3% per level of the input pet</summary>
+        private static double UpgradeCost(Models.KatUpgradeCost item, Api.Client.Model.SaveAuction auction)
+        {
+            var level = (float)int.Parse(Regex.Replace(auction.ItemName.Substring(0, 10), "[^0-9]", ""));
+            return item.Cost * (1 - level * 0.003);
         }
 
         private async Task<List<Api.Client.Model.SaveAuction>> GetActiveBins(string itemTag, Api.Client.Model.Tier rarity)
         {
-            return await GetFromApi<List<Api.Client.Model.SaveAuction>>($"/api/auctions/tag/{itemTag}/active/bin?Rarity={rarity}");
+            return await GetFromApi<List<Api.Client.Model.SaveAuction>>($"/api/auctions/tag/{itemTag}/active/bin?Rarity={rarity}") ?? [];
+        }
+
+        /// <summary>
+        /// Skin-free target rarity listings, optionally within an exp range. Skins are filtered by the api so they cannot
+        /// fill the page of 10 and hide a plain listing behind it.
+        /// </summary>
+        private async Task<List<Api.Client.Model.SaveAuction>> GetTargetBins(string itemTag, Api.Client.Model.Tier rarity,
+            long? minExp = null, long? maxExp = null)
+        {
+            var path = $"/api/auctions/tag/{itemTag}/active/bin?Rarity={rarity}&PetSkin=None";
+            if (minExp != null)
+                path += $"&PetExp={minExp}-{maxExp}";
+            return await GetFromApi<List<Api.Client.Model.SaveAuction>>(path) ?? [];
         }
 
         private async Task<double> MaterialCost(string itemTag, int count)
@@ -121,7 +231,7 @@ namespace Coflnet.Sky.Crafts.Services
             var baseUrl = config["API_BASE_URL"];
             if (baseUrl == "https://sky.coflnet.com")
                 await Task.Delay(500); // avoid rate limit
-            var manual = await client.GetStringAsync($"{baseUrl}{path}");
+            var manual = await Download($"{baseUrl}{path}");
             var response = JsonConvert.DeserializeObject<T>(manual);
             if (response == default(T))
                 logger.LogWarning($"Got empty response from {path}");
