@@ -170,13 +170,34 @@ public class CalculatorServiceTests
     }
 
     [Theory]
+    [InlineData(int.MaxValue + 1L)]
+    [InlineData(long.MaxValue)]
+    public async Task AcquisitionAboveSkyApiLimit_KeepsPartialNpcPlan(long quantity)
+    {
+        var prices = Substitute.For<IPricesApi>();
+        var items = Substitute.For<IItemsApi>();
+        items.ApiItemsNpccostGetAsync(cancellationToken: Arg.Any<CancellationToken>()).Returns(new List<NpcCost>());
+        var calculator = new CalculatorService(Substitute.For<IConfiguration>(), items, prices: prices);
+
+        var plan = await calculator.GetAcquisitionPlanAsync("CHEAP_TUXEDO_BOOTS", quantity, [], [], forceCraft: false);
+
+        Assert.False(plan.Enough);
+        Assert.Equal(quantity, plan.Quantity);
+        var purchase = Assert.Single(plan.Purchases);
+        Assert.Equal("npc", purchase.Source);
+        Assert.Equal(CalculatorService.DefaultNpcStock, purchase.Quantity);
+        Assert.Empty(prices.ReceivedCalls());
+    }
+
+    [Theory]
     [InlineData("WITHER_LEGGINGS", 3)]
+    [InlineData("WITHER_LEGGINGS", int.MaxValue)]
     [InlineData("ENCHANTED_BOOK:a b", 1)]
     public async Task CurrentPrice_PassesTagCountAndMinimumAgeToSkyApi(string tag, int count)
     {
         var prices = Substitute.For<IPricesApi>();
         prices.ApiItemPriceItemTagCurrentGetAsync(tag, count, 120)
-            .Returns(new Coflnet.Sky.Api.Client.Model.CurrentPrice(buy: count * 500, available: count, isAh: true));
+            .Returns(new Coflnet.Sky.Api.Client.Model.CurrentPrice(buy: count * 500L, available: count, isAh: true));
         var items = Substitute.For<IItemsApi>();
         items.ApiItemsNpccostGetAsync().Returns(new List<NpcCost>());
         var calculator = new CalculatorService(Substitute.For<IConfiguration>(), items, prices: prices);

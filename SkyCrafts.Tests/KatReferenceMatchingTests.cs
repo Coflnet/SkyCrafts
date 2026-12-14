@@ -150,6 +150,15 @@ public class KatReferenceMatchingTests
         Assert.False(cost.LowerExpReference);
     }
 
+    [Fact]
+    public void DayOnlyDump_KeepsTodaysBinRegardlessOfListingStart()
+    {
+        dump.Lookup[" Any [exp, 0] RARE 1"] = new(price: 5_000_000,
+            lbins: [new(1, 1_000_000, Today - 1), new(2, 2_000_000, Today, sellTime: -720), new(3, 5_000_000, Today + 1)]);
+
+        Assert.Equal(2, new KatReferenceMatcher(dump, Tier.RARE).Choose(Pet(0)).Listing.AuctionId);
+    }
+
     [Theory]
     [InlineData(2_000_000, -1)]
     [InlineData(1, 0)]

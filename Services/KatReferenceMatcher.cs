@@ -51,6 +51,8 @@ internal class KatReferenceMatcher(PriceLookup dump, Tier target)
             var bucket = Array.IndexOf(Buckets, match.Groups[1].Value);
             if (bucket < 0 || match.Groups[2].Value != target.ToString())
                 continue;
+            // The dump only gives the UTC end day. SkySniper.ProcessLbins encodes the listing start
+            // in SellTime, so a same-day expiry is indistinguishable until the listing disappears.
             var liveListings = auctions.Lbins.Where(l => l is { Price: > 1 } && l.Day >= today);
             // A lone BIN can cap another valuation even when it cannot establish one.
             var supported = auctions.Price > 0 || liveListings.Select(l => l.AuctionId).Distinct().Skip(1).Any();

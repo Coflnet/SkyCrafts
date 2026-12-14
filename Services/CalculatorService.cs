@@ -675,6 +675,8 @@ namespace Coflnet.Sky.Crafts.Services
 
         protected virtual async Task<PriceResponse> GetPriceFor(string itemTag, long count)
         {
+            if (count > int.MaxValue)
+                return null;
             if (config["API_BASE_URL"] == "https://sky.coflnet.com")
                 await Task.Delay(600); // avoid rate limiting
             var quantity = checked((int)count);
