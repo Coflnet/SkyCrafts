@@ -110,34 +110,34 @@
   {
     "name": "Bee",
     "baseRarity": "Common",
-    "hours": 1,
-    "cost": 5000,
-    "material": "COAL_BLOCK",
-    "amount": 128
+    "hours": 0.016666666666666666,
+    "cost": 0,
+    "material": "SMALL_HONEY_DIPPER",
+    "amount": 1
   },
   {
     "name": "Bee",
     "baseRarity": "Uncommon",
-    "hours": 6,
-    "cost": 40000,
-    "material": "BLOCK_OF_GOLD",
-    "amount": 128
+    "hours": 1,
+    "cost": 0,
+    "material": "MEDIUM_HONEY_DIPPER",
+    "amount": 1
   },
   {
     "name": "Bee",
     "baseRarity": "Rare",
     "hours": 24,
-    "cost": 150000,
-    "material": "ENCHANTED_COAL_BLOCK",
-    "amount": 9
+    "cost": 0,
+    "material": "LARGE_HONEY_DIPPER",
+    "amount": 1
   },
   {
     "name": "Bee",
     "baseRarity": "Epic",
     "hours": 72,
-    "cost": 450000,
-    "material": "ENCHANTED_GOLD_BLOCK",
-    "amount": 9
+    "cost": 0,
+    "material": "GIANT_HONEY_DIPPER",
+    "amount": 1
   },
   {
     "name": "Black_Cat",
@@ -964,7 +964,7 @@
     "baseRarity": "Common",
     "hours": 0.0833,
     "cost": 5000,
-    "material": "JUNGLE_WOOD",
+    "material": "LOG:3",
     "amount": 512
   },
   {
@@ -1039,7 +1039,7 @@
     "baseRarity": "Common",
     "hours": 1,
     "cost": 25000,
-    "material": "ENCHANTED_RAW_PORKCHOP",
+    "material": "ENCHANTED_PORK",
     "amount": 16
   },
   {
@@ -1047,7 +1047,7 @@
     "baseRarity": "Uncommon",
     "hours": 3,
     "cost": 50000,
-    "material": "ENCHANTED_RAW_PORKCHOP",
+    "material": "ENCHANTED_PORK",
     "amount": 32
   },
   {
@@ -1055,7 +1055,7 @@
     "baseRarity": "Rare",
     "hours": 6,
     "cost": 100000,
-    "material": "ENCHANTED_RAW_PORKCHOP",
+    "material": "ENCHANTED_PORK",
     "amount": 64
   },
   {
@@ -1063,7 +1063,7 @@
     "baseRarity": "Epic",
     "hours": 12,
     "cost": 250000,
-    "material": "ENCHANTED_RAW_PORKCHOP",
+    "material": "ENCHANTED_PORK",
     "amount": 128
   },
   {
@@ -1071,7 +1071,7 @@
     "baseRarity": "Common",
     "hours": 0.0833,
     "cost": 5000,
-    "material": "RAW_RABBIT",
+    "material": "RABBIT",
     "amount": 512,
     "material2": "RABBIT_HIDE",
     "amount2": 256,
