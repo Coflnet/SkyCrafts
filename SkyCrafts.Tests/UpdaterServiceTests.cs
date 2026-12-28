@@ -66,6 +66,24 @@ public class UpdaterServiceTests
         Assert.Empty(api.ReceivedCalls());
     }
 
+    [Theory]
+    [InlineData(true, 100_000, 98_900, false)] // 1.25% bazaar tax, not the 1% of a cheap auction
+    [InlineData(true, 100_000, 98_700, true)]
+    [InlineData(false, 500_000, 494_000, true)]
+    [InlineData(false, 1_000_000, 989_000, true)]
+    [InlineData(false, 10_000_000, 9_750_000, false)]
+    public void ProfitableCraftsCoverTheTax(bool bazaar, double sellPrice, double cost, bool shown)
+    {
+        var updater = new UpdaterService(null!, null!, NullLogger<UpdaterService>.Instance, null!, null!, null!, null!, null!, null!, null!);
+        if (bazaar)
+            updater.BazaarItems.Add("ITEM");
+        updater.Crafts["ITEM"] = new ProfitableCraft { ItemId = "ITEM", Type = "crafting", CraftCost = cost, SellPrice = sellPrice, Volume = 5, Ingredients = [] };
+
+        var controller = new CraftsController(NullLogger<CraftsController>.Instance, updater, null!, null!);
+
+        Assert.Equal(shown, controller.GetProfitable().Any());
+    }
+
     private sealed class EmptyItems : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)

@@ -42,9 +42,7 @@ namespace Coflnet.Sky.Crafts.Controllers
         public IEnumerable<ProfitableCraft> GetProfitable()
         {
             return updaterService.Crafts.Values.Where(e => e is { RequirementsPending: false }).Where(c =>
-                (c.CraftCost < c.SellPrice * (1.0f - GetFeeRateForStartingBid((long)c.SellPrice) / 100) - 1
-                    || c.CraftCost < c.SellPrice * 0.99 && updaterService.BazaarItems.Contains(c.ItemId)
-                ) && !c.Ingredients.Where(i => i.Cost <= 0).Any() && (c.Type == null || c.Type == "crafting") && c.Volume > 2);
+                CoversTax(c) && !c.Ingredients.Where(i => i.Cost <= 0).Any() && (c.Type == null || c.Type == "crafting") && c.Volume > 2);
         }
 
         /// <summary>
@@ -56,27 +54,26 @@ namespace Coflnet.Sky.Crafts.Controllers
         public IEnumerable<ProfitableCraft> GetProfitableNpc()
         {
             return updaterService.Crafts.Values.Where(e => e is { RequirementsPending: false }).Where(c =>
-                (c.CraftCost < c.SellPrice * (1.0f - GetFeeRateForStartingBid((long)c.SellPrice) / 100) - 1
-                    || c.CraftCost < c.SellPrice * 0.99 && updaterService.BazaarItems.Contains(c.ItemId)
-                ) && !c.Ingredients.Where(i => i.Cost <= 0).Any() && (c.Type == "npc" || c.Type == "npc_shop")&& c.Volume > 2);
+                CoversTax(c) && !c.Ingredients.Where(i => i.Cost <= 0).Any() && (c.Type == "npc" || c.Type == "npc_shop")&& c.Volume > 2);
         }
 
+        private bool CoversTax(ProfitableCraft c) => c.CraftCost < (updaterService.BazaarItems.Contains(c.ItemId)
+            ? c.SellPrice * 0.9875 // https://hypixelskyblock.minecraft.wiki/w/Bazaar
+            : c.SellPrice * (1 - GetFeeRateForStartingBid((long)c.SellPrice) / 100) - 1);
+
         static DateTime DerpyStart = new DateTime(2024, 8, 26, 7, 15, 0);
+        /// <summary>
+        /// Percent lost to listing and claiming, copy of FlipInstance in SkyBackendForFrontend
+        /// </summary>
         public static float GetFeeRateForStartingBid(long targetPrice, DateTime? date = null)
         {
             date ??= DateTime.UtcNow;
             var hoursSince = (date.Value - DerpyStart).TotalHours;
             var isDerpy = (hoursSince % (124 * 24)) < 124 && hoursSince > 0;
-            var reduction = 2f;
-            if (targetPrice > 10_000_000)
-                reduction = 3;
-            if (targetPrice >= 100_000_000)
-                reduction = 3.5f;
-            if (isDerpy && targetPrice >= 1_000_000)
-            {
-                // derpy 4xes the claiming tax
-                reduction += 3;
-            }
+            var reduction = targetPrice < 10_000_000 ? 1 : targetPrice < 100_000_000 ? 2 : 2.5f;
+            // claiming costs 1% above 1M (derpy 4xes it) and always leaves the seller at least 1M
+            if (targetPrice > 1_000_000)
+                reduction += Math.Min(isDerpy ? 4 : 1, 100 - 100_000_000f / targetPrice);
             return reduction;
         }
 
